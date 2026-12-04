@@ -1,19 +1,29 @@
-//! Windows backend. Process discovery and exact memory reads are available;
-//! mapped-region enumeration remains explicitly unavailable.
+//! Windows read-only backend: Toolhelp discovery, ReadProcessMemory, and
+//! VirtualQueryEx regions annotated with loaded-module paths.
 
+use std::collections::HashMap;
 use std::mem::{size_of, zeroed};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_INVALID_ADDRESS, ERROR_INVALID_HANDLE,
-    ERROR_INVALID_PARAMETER, ERROR_NOACCESS, ERROR_NO_MORE_FILES, ERROR_PARTIAL_COPY, HANDLE,
-    INVALID_HANDLE_VALUE,
+    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_BAD_LENGTH, ERROR_INVALID_ADDRESS,
+    ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_NOACCESS, ERROR_NO_MORE_FILES,
+    ERROR_PARTIAL_COPY, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, Process32FirstW, Process32NextW,
+    MODULEENTRY32W, PROCESSENTRY32W, TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
 };
+
+use windows_sys::Win32::System::Memory::{
+    VirtualQueryEx, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_EXECUTE, PAGE_EXECUTE_READ,
+    PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_READONLY, PAGE_READWRITE,
+    PAGE_WRITECOPY,
+};
+use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
 
 use crate::{MapEntry, PlatformError};
 
@@ -119,8 +129,115 @@ pub fn read_bytes(pid: i32, addr: u64, size: usize) -> Result<Vec<u8>, PlatformE
     Ok(buffer)
 }
 
-pub fn list_maps(_pid: i32) -> Result<Vec<MapEntry>, PlatformError> {
-    Err(PlatformError::NotImplemented)
+/// Normalize Win32 access capabilities into the existing map-entry contract.
+/// Guard pages must never be treated as readable, even when their base
+/// protection is PAGE_READWRITE: reading one changes the target's state.
+fn permissions(protection: u32) -> &'static str {
+    if protection & PAGE_GUARD != 0 {
+        return "---p";
+    }
+    match protection & 0xff {
+        PAGE_READONLY => "r--p",
+        PAGE_READWRITE | PAGE_WRITECOPY => "rw-p",
+        PAGE_EXECUTE => "--xp",
+        PAGE_EXECUTE_READ => "r-xp",
+        PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY => "rwxp",
+        _ => "---p",
+    }
+}
+
+fn module_paths(pid: u32) -> Result<HashMap<usize, String>, PlatformError> {
+    // The loader may mutate its module list during a snapshot. Windows
+    // documents ERROR_BAD_LENGTH as retryable; bound retries to three.
+    let mut snapshot = None;
+    for _ in 0..3 {
+        // SAFETY: module snapshots take a process id, not a borrowed pointer.
+        let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) };
+        if raw != INVALID_HANDLE_VALUE && !raw.is_null() {
+            snapshot = Some(Handle(raw));
+            break;
+        }
+        // SAFETY: capture the error immediately after the failed snapshot.
+        let code = unsafe { GetLastError() };
+        if code != ERROR_BAD_LENGTH {
+            return Err(platform_error(code));
+        }
+    }
+    let snapshot = snapshot.ok_or(PlatformError::IoError)?;
+    // SAFETY: this is a plain Win32 output structure; dwSize is initialized below.
+    let mut entry: MODULEENTRY32W = unsafe { zeroed() };
+    entry.dwSize = size_of::<MODULEENTRY32W>() as u32;
+    // SAFETY: the snapshot is live and entry points to writable storage.
+    let mut available = unsafe { Module32FirstW(snapshot.0, &mut entry) };
+    let mut paths = HashMap::new();
+    loop {
+        if available == 0 {
+            // SAFETY: capture the enumeration result before another API call.
+            let code = unsafe { GetLastError() };
+            return if code == ERROR_NO_MORE_FILES {
+                Ok(paths)
+            } else {
+                Err(platform_error(code))
+            };
+        }
+        paths.insert(entry.modBaseAddr as usize, wide_string(&entry.szExePath));
+        // SAFETY: same live snapshot and initialized output storage.
+        available = unsafe { Module32NextW(snapshot.0, &mut entry) };
+    }
+}
+
+pub fn list_maps(pid: i32) -> Result<Vec<MapEntry>, PlatformError> {
+    if pid <= 0 {
+        return Err(PlatformError::NoProcess);
+    }
+    // SAFETY: VirtualQueryEx requires QUERY_INFORMATION; no write, operation,
+    // or debug privilege is requested. Module snapshots need read access.
+    let handle = Handle::new(unsafe {
+        OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid as u32)
+    })?;
+    let modules = module_paths(pid as u32)?;
+    // SAFETY: SYSTEM_INFO is plain output storage for GetSystemInfo.
+    let mut system: SYSTEM_INFO = unsafe { zeroed() };
+    // SAFETY: system points to initialized, writable storage.
+    unsafe { GetSystemInfo(&mut system) };
+    let maximum = system.lpMaximumApplicationAddress as usize;
+    let mut address = 0usize;
+    let mut maps = Vec::new();
+    while address <= maximum {
+        // SAFETY: MEMORY_BASIC_INFORMATION is a plain output structure.
+        let mut info: MEMORY_BASIC_INFORMATION = unsafe { zeroed() };
+        // SAFETY: the handle is live and info is an appropriately sized output buffer.
+        let returned = unsafe {
+            VirtualQueryEx(
+                handle.0,
+                address as *const _,
+                &mut info,
+                size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        if returned == 0 {
+            // SAFETY: capture the error immediately after VirtualQueryEx.
+            return Err(platform_error(unsafe { GetLastError() }));
+        }
+        let start = info.BaseAddress as usize;
+        let end = start
+            .checked_add(info.RegionSize)
+            .ok_or(PlatformError::IoError)?;
+        if end <= address {
+            return Err(PlatformError::IoError);
+        }
+        if info.State == MEM_COMMIT {
+            let path = modules.get(&(info.AllocationBase as usize)).cloned();
+            maps.push((
+                start as u64,
+                end as u64,
+                permissions(info.Protect).to_string(),
+                path,
+            ));
+        }
+        address = end;
+    }
+    Ok(maps)
 }
 
 pub fn list_processes() -> Result<Vec<(u32, String, String)>, PlatformError> {
@@ -197,10 +314,6 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn mapped_regions_remain_explicitly_unimplemented() {
-        assert!(matches!(list_maps(1), Err(PlatformError::NotImplemented)));
-    }
     #[test]
     fn reads_exact_bytes_from_this_windows_process() -> Result<(), PlatformError> {
         let data = [0u8, 1, 127, 128, 255, 42];
@@ -285,5 +398,69 @@ mod tests {
             read_bytes(std::process::id() as i32, base as u64, page_size + 1),
             Err(PlatformError::Unmapped)
         ));
+    }
+    #[test]
+    fn normalizes_permissions_and_never_exposes_guard_pages_as_readable() {
+        use windows_sys::Win32::System::Memory::{PAGE_NOACCESS, PAGE_NOCACHE};
+        for (protection, expected) in [
+            (PAGE_READONLY, "r--p"),
+            (PAGE_READWRITE, "rw-p"),
+            (PAGE_WRITECOPY, "rw-p"),
+            (PAGE_EXECUTE, "--xp"),
+            (PAGE_EXECUTE_READ, "r-xp"),
+            (PAGE_EXECUTE_READWRITE, "rwxp"),
+            (PAGE_EXECUTE_WRITECOPY, "rwxp"),
+            (PAGE_NOACCESS, "---p"),
+            (PAGE_READWRITE | PAGE_GUARD, "---p"),
+            (PAGE_READONLY | PAGE_NOCACHE, "r--p"),
+            (0, "---p"),
+        ] {
+            assert_eq!(permissions(protection), expected);
+        }
+    }
+
+    #[test]
+    fn mapped_regions_are_ordered_and_include_this_process_stack() -> Result<(), PlatformError> {
+        let value = [42u8; 16];
+        let address = value.as_ptr() as u64;
+        let maps = list_maps(std::process::id() as i32)?;
+        assert!(maps.windows(2).all(|pair| pair[0].1 <= pair[1].0));
+        assert!(maps.iter().all(|region| region.0 < region.1));
+        let region = maps
+            .iter()
+            .find(|region| region.0 <= address && address < region.1);
+        assert!(region.is_some());
+        if let Some(region) = region {
+            assert!(region.2.starts_with("rw"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mapped_executable_path_and_pe_header_are_readable() -> Result<(), PlatformError> {
+        let pid = std::process::id() as i32;
+        let executable = std::env::current_exe().ok();
+        let maps = list_maps(pid)?;
+        let image = maps.iter().find(|region| {
+            region.3.as_ref().is_some_and(|path| {
+                executable
+                    .as_ref()
+                    .is_some_and(|exe| std::path::Path::new(path) == exe)
+            })
+        });
+        assert!(
+            image.is_some(),
+            "executable path missing from mapped regions"
+        );
+        if let Some(image) = image {
+            assert_eq!(read_bytes(pid, image.0, 2)?, b"MZ");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn map_queries_reject_invalid_process_ids() {
+        assert!(matches!(list_maps(0), Err(PlatformError::NoProcess)));
+        assert!(matches!(list_maps(-1), Err(PlatformError::NoProcess)));
     }
 }

@@ -153,10 +153,18 @@ defmodule Scry2.Collection.Reader.SelfCheck do
 
   # --- helpers ---
 
+  defp module_path?(path, name) do
+    path
+    |> String.replace("\\", "/")
+    |> Path.basename()
+    |> String.downcase()
+    |> Kernel.==(String.downcase(name))
+  end
+
   defp has_module?(maps, suffix) do
     Enum.any?(maps, fn
       %{path: nil} -> false
-      %{path: path} when is_binary(path) -> String.ends_with?(path, suffix)
+      %{path: path} when is_binary(path) -> module_path?(path, suffix)
       _ -> false
     end)
   end
@@ -165,7 +173,7 @@ defmodule Scry2.Collection.Reader.SelfCheck do
     Enum.find_value(maps, :error, fn
       %{path: path, perms: perms} = entry
       when is_binary(path) ->
-        if String.ends_with?(path, @mtga_exe_suffix) and String.starts_with?(perms, "r") do
+        if module_path?(path, @mtga_exe_suffix) and String.starts_with?(perms, "r") do
           {:ok, entry}
         else
           false

@@ -8,8 +8,8 @@ defmodule Scry2.MtgaMemory.Nif do
   performing the `find_process/1` predicate match in Elixir so the
   Rust surface stays data-only.
 
-  Windows supports process discovery and byte reads. Mapped-region
-  enumeration remains unimplemented there; macOS remains unimplemented.
+  Linux and Windows support the read-only primitives. macOS remains
+  unimplemented.
   """
 
   @behaviour Scry2.MtgaMemory

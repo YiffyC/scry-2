@@ -9,8 +9,8 @@
 //! Plus `ping/0` as an NIF-load heartbeat.
 //!
 //! Platform impls live in `linux.rs` / `windows.rs` / `macos.rs`;
-//! Linux implements all primitives. Windows supports discovery and memory reads;
-//! Windows map enumeration and the macOS backend remain `:not_implemented`.
+//! Linux and Windows implement the read-only primitives. The macOS backend
+//! remains `:not_implemented`.
 //!
 //! Every NIF runs on the `DirtyIo` scheduler — all primitives hit the
 //! filesystem or syscalls and would otherwise starve the regular

@@ -217,4 +217,37 @@ defmodule Scry2.Collection.Reader.SelfCheckTest do
       assert SelfCheck.walker_result_ok?(walker_snapshot(%{cards: cards}), min_cards: 1) == :ok
     end
   end
+
+  test "accepts Windows module paths with backslashes and arbitrary filename case" do
+    base = 0x4000_0000
+
+    maps = [
+      %{start: base, end_addr: base + 4096, perms: "r--p", path: ~S(C:\Jeux\MTGA.EXE)},
+      %{
+        start: base + 4096,
+        end_addr: base + 8192,
+        perms: "r-xp",
+        path: ~S(C:\Jeux\MONO-2.0-BDWGC.DLL)
+      },
+      %{
+        start: base + 8192,
+        end_addr: base + 12288,
+        perms: "r-xp",
+        path: ~S(C:\Jeux\UNITYPLAYER.DLL)
+      }
+    ]
+
+    TestBackend.set_fixture(memory: [{base, <<0x4D, 0x5A>>}])
+    assert SelfCheck.discovery_ok?(maps) == :ok
+    assert SelfCheck.access_channel_ok?(TestBackend, 42, maps) == :ok
+  end
+
+  test "requires the exact module basename rather than a filename suffix" do
+    maps = [
+      %{start: 0, end_addr: 1, perms: "r-xp", path: "/tmp/not-mono-2.0-bdwgc.dll"},
+      %{start: 2, end_addr: 3, perms: "r-xp", path: "/tmp/UnityPlayer.dll"}
+    ]
+
+    assert SelfCheck.discovery_ok?(maps) == {:error, {:check, :missing_mono_module}}
+  end
 end
