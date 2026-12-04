@@ -10,7 +10,7 @@ defmodule Scry2.MtgaMemory.WalkError do
   boundary as:
 
     * bare atoms — `:mono_dll_not_found`, `:mono_dll_read_failed`,
-      `:root_domain_not_found`, `:chain_failed`
+      `:root_domain_not_found`, `:chain_failed`, `:read_budget_exhausted`
     * tagged tuples — `{:assembly_not_found, name}`,
       `{:class_not_found, name}`, `{:class_read_failed, name}`
 
@@ -33,6 +33,9 @@ defmodule Scry2.MtgaMemory.WalkError do
 
   def translate(:root_domain_not_found),
     do: "Couldn't enter MTGA's runtime — likely an offsets change"
+
+  def translate(:read_budget_exhausted),
+    do: "MTGA was too busy to read; try refreshing again"
 
   def translate(:chain_failed),
     do: "Couldn't trace the pointer chain — likely an offsets change"

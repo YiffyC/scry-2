@@ -169,6 +169,7 @@ pub struct WalkSnapshot {
 /// `{:assembly_not_found, "Core"}`. Unit variants become bare atoms.
 #[derive(NifTaggedEnum)]
 pub enum WalkErrorWire {
+    ReadBudgetExhausted,
     MonoDllNotFound,
     MonoDllReadFailed,
     RootDomainNotFound,
@@ -232,6 +233,12 @@ fn snapshot_to_wire(snap: walker::run::Snapshot) -> WalkSnapshot {
     }
 }
 
+/// A deadline/read-count exhaustion is transient, not evidence that the
+/// target's Mono layout changed. Keep partial discovery anchors for retry.
+fn read_limits_exhausted(counter: &AtomicU64, deadline: Instant) -> bool {
+    counter.load(Ordering::Relaxed) >= WALK_READ_BUDGET || Instant::now() >= deadline
+}
+
 #[rustler::nif(schedule = "DirtyIo")]
 fn walk_collection_nif(
     pid: i32,
@@ -253,13 +260,17 @@ fn walk_collection_nif(
         },
         expected_cards_version,
     );
+    if result.is_err() && read_limits_exhausted(&counter, deadline) {
+        return Err(WalkErrorWire::ReadBudgetExhausted);
+    }
+    let retry_exhausted = std::cell::Cell::new(false);
     let snap = retry_invalidating_on_chain_failure(pid as u32, result, || {
         let counter = AtomicU64::new(0);
         let process_reader = platform::ProcessReader::open(pid).ok();
         let inner = |addr: u64, len: usize| process_reader.as_ref()?.read_bytes(addr, len).ok();
         let deadline = Instant::now() + WALK_WALL_CLOCK_BUDGET;
         let read_mem = bounded_with_deadline(&counter, WALK_READ_BUDGET, deadline, inner);
-        walker::run::walk_collection_cached(
+        let retried = walker::run::walk_collection_cached(
             pid as u32,
             &maps,
             read_mem,
@@ -268,9 +279,17 @@ fn walk_collection_nif(
                     .and_then(|root| walker::build_hint::read_build_guid(&root))
             },
             expected_cards_version,
-        )
+        );
+        retry_exhausted.set(retried.is_err() && read_limits_exhausted(&counter, deadline));
+        retried
     })
-    .map_err(WalkErrorWire::from)?;
+    .map_err(|error| {
+        if retry_exhausted.get() {
+            WalkErrorWire::ReadBudgetExhausted
+        } else {
+            WalkErrorWire::from(error)
+        }
+    })?;
     Ok(snapshot_to_wire(snap))
 }
 
@@ -942,3 +961,36 @@ fn walker_debug_cache_clear() -> Atom {
 }
 
 rustler::init!("Elixir.Scry2.MtgaMemory.Nif");
+
+#[cfg(test)]
+mod collection_read_limit_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn live_read_budget_is_not_exhausted() {
+        let count = AtomicU64::new(0);
+        assert!(!read_limits_exhausted(
+            &count,
+            Instant::now() + Duration::from_secs(10)
+        ));
+    }
+
+    #[test]
+    fn read_count_limit_is_detected_before_the_deadline() {
+        let count = AtomicU64::new(WALK_READ_BUDGET);
+        assert!(read_limits_exhausted(
+            &count,
+            Instant::now() + Duration::from_secs(10)
+        ));
+    }
+
+    #[test]
+    fn elapsed_deadline_is_detected_without_a_large_read_count() {
+        let count = AtomicU64::new(1);
+        assert!(read_limits_exhausted(
+            &count,
+            Instant::now() - Duration::from_secs(1)
+        ));
+    }
+}

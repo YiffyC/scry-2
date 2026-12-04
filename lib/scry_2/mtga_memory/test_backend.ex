@@ -29,6 +29,7 @@ defmodule Scry2.MtgaMemory.TestBackend do
           optional(:memory) => [memory_region()],
           optional(:maps) => [Scry2.MtgaMemory.map_entry()],
           optional(:processes) => [Scry2.MtgaMemory.process_info()],
+          optional(:walker_responses) => [map() | {:error, term()}],
           optional(:walker_snapshot) => Scry2.MtgaMemory.walker_snapshot() | {:error, term()},
           optional(:match_info) => Scry2.MtgaMemory.match_info() | nil | {:error, term()},
           optional(:mastery_info) => Scry2.MtgaMemory.mastery_info() | nil | {:error, term()},
@@ -90,7 +91,7 @@ defmodule Scry2.MtgaMemory.TestBackend do
     expected = Keyword.get(opts, :expected_cards_version)
 
     with {:ok, fixture} <- fetch_fixture() do
-      case Map.fetch(fixture, :walker_snapshot) do
+      case next_walker_snapshot(fixture) do
         :error ->
           {:error, :no_walker_snapshot}
 
@@ -102,6 +103,15 @@ defmodule Scry2.MtgaMemory.TestBackend do
       end
     end
   end
+
+  # Optional response sequence for bounded-retry tests, isolated per caller.
+  defp next_walker_snapshot(%{walker_responses: [response | rest]} = fixture) do
+    Process.put(@fixture_key, %{fixture | walker_responses: rest})
+    {:ok, response}
+  end
+
+  defp next_walker_snapshot(%{walker_responses: []}), do: :error
+  defp next_walker_snapshot(fixture), do: Map.fetch(fixture, :walker_snapshot)
 
   # When the fixture's walker_snapshot carries a `:cards_version` and
   # the caller passed a matching `:expected_cards_version`, simulate

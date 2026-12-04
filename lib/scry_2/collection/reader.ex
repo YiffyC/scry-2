@@ -31,6 +31,7 @@ defmodule Scry2.Collection.Reader do
 
   @default_chunk_size 4 * 1024 * 1024
   @default_max_regions 48
+  @walker_attempts 3
 
   @type entry :: Scanner.entry()
 
@@ -137,9 +138,27 @@ defmodule Scry2.Collection.Reader do
         version -> [expected_cards_version: version]
       end
 
-    with {:ok, snapshot} <- mem.walk_collection(pid, walk_opts),
+    with {:ok, snapshot} <- walk_collection_with_retry(mem, pid, walk_opts, @walker_attempts),
          :ok <- walker_result_ok_with_skip?(snapshot, walker_check_opts) do
       {:ok, summarize_walker(snapshot, prior)}
+    end
+  end
+
+  # A cold discovery pass can hit its budget while the game is busy.
+  # Return to the VM between bounded NIF calls, reusing verified discovery
+  # anchors. Genuine layout errors still follow the existing scanner path.
+  defp walk_collection_with_retry(mem, pid, opts, attempts) do
+    case mem.walk_collection(pid, opts) do
+      {:error, :read_budget_exhausted} when attempts > 1 ->
+        Log.info(
+          :ingester,
+          "collection walk reached read budget; retrying (remaining=#{attempts - 1})"
+        )
+
+        walk_collection_with_retry(mem, pid, opts, attempts - 1)
+
+      result ->
+        result
     end
   end
 

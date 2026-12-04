@@ -47,4 +47,11 @@ defmodule Scry2.MtgaMemory.WalkErrorTest do
       refute WalkError.shared_chain?(:chain_failed)
     end
   end
+
+  test "budget exhaustion describes a busy game rather than an offsets change" do
+    assert WalkError.translate(:read_budget_exhausted) ==
+             "MTGA was too busy to read; try refreshing again"
+
+    refute WalkError.shared_chain?(:read_budget_exhausted)
+  end
 end
