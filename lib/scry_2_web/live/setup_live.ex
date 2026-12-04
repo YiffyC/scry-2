@@ -148,7 +148,7 @@ defmodule Scry2Web.SetupLive do
       <div class="w-full max-w-2xl space-y-5">
         <header class="text-center">
           <h1 class="text-2xl font-semibold font-beleren flex items-center justify-center gap-2">
-            <.icon name="hero-eye" class="size-6 text-primary" /> Scry 2
+            <img src={~p"/images/scry-logo.png"} alt="Scry 2" class="size-8 object-contain" /> Scry 2
           </h1>
           <p class="text-xs text-base-content/60 mt-1">First-run setup</p>
         </header>

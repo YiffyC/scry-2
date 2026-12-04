@@ -18,6 +18,8 @@
                   Schedule="afterInstallInitialize" />
 
     <MediaTemplate EmbedCab="yes" />
+    <Icon Id="ScryIcon" SourceFile="$(var.AppIcon)" />
+    <Property Id="ARPPRODUCTICON" Value="ScryIcon" />
 
     <!-- Pull in the feature tree from Features.wxs -->
     <FeatureRef Id="Complete" />

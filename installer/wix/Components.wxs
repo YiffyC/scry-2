@@ -38,6 +38,8 @@
     <DirectoryRef Id="ScryMenuFolder">
       <Component Id="StartMenuShortcut" Guid="*">
         <Shortcut Id="ScryShortcut"
+                  Icon="ScryIcon"
+                  IconIndex="0"
                   Name="Scry2"
                   Description="MTGA Stats Tracker"
                   Target="[INSTALLFOLDER]scry2-tray.exe"

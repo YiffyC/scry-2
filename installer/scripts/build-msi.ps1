@@ -183,6 +183,7 @@ $wixArgs = @("build") + $wxsFiles + @(
     "-d", "ErtsVersion=$ertsVersion",
     "-d", "InstallSource=$ReleaseDir",
     "-d", "TrayExe=$TrayExe",
+    "-d", "AppIcon=$PSScriptRoot/../../tray/assets/icon.ico",
     "-ext", "WixToolset.UI.wixext",
     "-ext", "WixToolset.Util.wixext",
     "-ext", "WixToolset.Firewall.wixext",

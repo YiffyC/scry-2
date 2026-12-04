@@ -1,14 +1,10 @@
 package main
 
 import (
-	_ "embed"
 	"time"
 
 	"github.com/getlantern/systray"
 )
-
-//go:embed assets/icon.png
-var icon []byte
 
 var (
 	backend = newRealBackend()

@@ -144,7 +144,7 @@ defmodule Scry2Web.Layouts do
           data-tip={if(@collapsed, do: "Scry 2", else: nil)}
           class="flex items-center gap-2 text-base-content hover:text-primary transition-colors"
         >
-          <.icon name="hero-eye" class="size-6 text-primary shrink-0" />
+          <img src={~p"/images/scry-logo.png"} alt="Scry 2" class="size-8 object-contain shrink-0" />
           <span
             :if={not @collapsed}
             class="text-lg font-semibold font-beleren leading-none whitespace-nowrap"
