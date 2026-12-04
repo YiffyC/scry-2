@@ -10,8 +10,8 @@ disk. There are no accounts and no upload.
 It is inspired by [17lands](https://17lands.com), but it is self-hosted and
 tracks one player, across both Constructed and Limited.
 
-**Linux only.** A Windows build exists and installs, but it is experimental
-and lacks the collection features. macOS is not supported. See
+**Linux supported; Windows experimental.** This fork implements the Windows
+collection reader as well. macOS is not supported. See
 [Platform support](#platform-support).
 
 ---
@@ -32,7 +32,7 @@ and lacks the collection features. macOS is not supported. See
 - **NetDecks** — Standard decklists fetched daily from MTGO tournament
   results, grouped by archetype and scored against your collection:
   buildable now, craftable with your wildcards, or short. Each list has an
-  MTGA import string. Scoring requires the collection reader (Linux only);
+  MTGA import string. Scoring requires the collection reader;
   without it, lists show without ownership information.
 
 ### Profile
@@ -49,14 +49,14 @@ and lacks the collection features. macOS is not supported. See
 - **Economy** — gold, gems, wildcards, and vault progress, with the event
   entries and inventory changes they came from.
 - **Wildcard crafts** — which cards each wildcard spend went to, derived
-  from collection snapshots (Linux only).
+  from collection snapshots.
 
 ### Collection
 
 - **Collection** — a snapshot of your MTGA collection, read from the running
   MTGA process's memory, refreshed automatically when log activity shows the
   game is running. Set completion per set. The reader can be turned off in
-  Settings. Linux only.
+  Settings. Available on Linux and Windows x86_64 in this fork.
 
 ### Cards
 
@@ -82,8 +82,12 @@ and lacks the collection features. macOS is not supported. See
 | Platform | Status | What works |
 |---|---|---|
 | **Linux** x86_64, glibc, systemd | Supported | Everything above |
-| **Windows** 10 / 11 x86_64 | Experimental | Matches, decks, drafts, ranks, economy, cards, updates. Collection reading is not implemented on Windows, so Collection, wildcard crafts, and NetDecks ownership scoring are absent |
+| **Windows** 10 / 11 x86_64 | Experimental | Matches, decks, drafts, ranks, economy, cards, updates, and now the collection reader in this fork. Collection snapshots supply wildcard crafts and NetDecks ownership scoring |
 | **macOS** Apple Silicon | Not supported | CI produces an archive, but there is no installer, autostart, or first-run path. Do not use it |
+
+The Windows reader was validated against a running MTGA client through the
+native DLL and the Elixir NIF interface, without starting Scry or writing its
+database. It remains experimental; see [Windows reader validation](docs/windows-collection.md).
 
 MTGA has no native Linux build. Scry 2 finds `Player.log` under Steam
 (native or Flatpak) with Proton, and under Lutris. Any other Wine prefix
