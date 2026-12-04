@@ -170,11 +170,19 @@ where
                 return None;
             }
 
-            if class_name_matches(offsets, node, target_bytes, &read_mem).unwrap_or(false) {
+            let fields = read_class_fields(offsets, node, &read_mem);
+            let matches = match fields {
+                Some((name, _)) => name_pointer_matches(name, target_bytes, &read_mem),
+                None => class_name_matches(offsets, node, target_bytes, &read_mem),
+            };
+            if matches.unwrap_or(false) {
                 return Some(node);
             }
 
-            node = match read_next_class_cache(offsets, node, &read_mem) {
+            node = match fields
+                .map(|(_, next)| next)
+                .or_else(|| read_next_class_cache(offsets, node, &read_mem))
+            {
                 Some(n) => n,
                 None => break, // unreadable chain — skip rest of this bucket
             };
@@ -206,6 +214,13 @@ where
     let name_slot = class_addr.checked_add(offsets.class_name as u64)?;
     let name_ptr_buf = read_mem(name_slot, POINTER_SIZE)?;
     let name_ptr = mono::read_ptr(&name_ptr_buf, 0, 0)?;
+    name_pointer_matches(name_ptr, target_bytes, read_mem)
+}
+
+fn name_pointer_matches<F>(name_ptr: u64, target_bytes: &[u8], read_mem: &F) -> Option<bool>
+where
+    F: Fn(u64, usize) -> Option<Vec<u8>>,
+{
     if name_ptr == 0 {
         return Some(false);
     }
@@ -215,6 +230,25 @@ where
         .position(|&b| b == 0)
         .unwrap_or(name_buf.len());
     Some(&name_buf[..end] == target_bytes)
+}
+
+/// Read the class-name and chain pointers together. The covered metadata
+/// is small and contiguous; a failed prefetch uses the original reads.
+fn read_class_fields<F>(offsets: &MonoOffsets, class_addr: u64, read_mem: &F) -> Option<(u64, u64)>
+where
+    F: Fn(u64, usize) -> Option<Vec<u8>>,
+{
+    let start = offsets.class_name.min(offsets.class_def_next_class_cache);
+    let end = offsets
+        .class_name
+        .max(offsets.class_def_next_class_cache)
+        .checked_add(POINTER_SIZE)?;
+    let address = class_addr.checked_add(start as u64)?;
+    let bytes = read_mem(address, end.checked_sub(start)?)?;
+    Some((
+        mono::read_ptr(&bytes, offsets.class_name - start, 0)?,
+        mono::read_ptr(&bytes, offsets.class_def_next_class_cache - start, 0)?,
+    ))
 }
 
 /// Read `MonoClassDef.next_class_cache` from the chain entry at
@@ -542,6 +576,71 @@ mod tests {
             }
         })
         .ok_or("readable bucket must resolve even when the batch fails")?;
+        assert_eq!(result, addresses[0]);
+        Ok(())
+    }
+    #[test]
+    fn reads_class_metadata_once_per_chain_node() -> Result<(), String> {
+        use std::cell::Cell;
+        let mut mem = FakeMem::default();
+        let addresses = build_image(&mut mem, &[vec!["Other", "Another", "PAPA"]]);
+        let combined = Cell::new(0);
+        let individual = Cell::new(0);
+        let offsets = MonoOffsets::mtga_default();
+        let result = find_class_by_name(&offsets, IMAGE_ADDR, "PAPA", |address, length| {
+            if address >= CLASS_BASE && address < CLASS_BASE + 3 * CLASS_STRIDE {
+                if length == POINTER_SIZE {
+                    individual.set(individual.get() + 1);
+                } else {
+                    combined.set(combined.get() + 1);
+                }
+            }
+            mem.read(address, length)
+        })
+        .ok_or("last class in chain must resolve")?;
+        assert_eq!(result, addresses[2]);
+        assert_eq!(combined.get(), 3);
+        assert_eq!(individual.get(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn metadata_prefetch_failure_preserves_chain_fallback() -> Result<(), String> {
+        let mut mem = FakeMem::default();
+        let addresses = build_image(&mut mem, &[vec!["Other", "PAPA"]]);
+        let offsets = MonoOffsets::mtga_default();
+        let result = find_class_by_name(&offsets, IMAGE_ADDR, "PAPA", |address, length| {
+            if address >= CLASS_BASE
+                && address < CLASS_BASE + 2 * CLASS_STRIDE
+                && length > POINTER_SIZE
+            {
+                None
+            } else {
+                mem.read(address, length)
+            }
+        })
+        .ok_or("legacy reads must still follow the chain")?;
+        assert_eq!(result, addresses[1]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_matching_name_does_not_require_a_readable_next_pointer() -> Result<(), String> {
+        let mut mem = FakeMem::default();
+        let addresses = build_image(&mut mem, &[vec!["PAPA"]]);
+        let offsets = MonoOffsets::mtga_default();
+        let result = find_class_by_name(&offsets, IMAGE_ADDR, "PAPA", |address, length| {
+            if address >= CLASS_BASE
+                && address < CLASS_BASE + CLASS_STRIDE
+                && (length > POINTER_SIZE
+                    || address == CLASS_BASE + offsets.class_def_next_class_cache as u64)
+            {
+                None
+            } else {
+                mem.read(address, length)
+            }
+        })
+        .ok_or("readable matching name must resolve before the unreadable next pointer")?;
         assert_eq!(result, addresses[0]);
         Ok(())
     }
