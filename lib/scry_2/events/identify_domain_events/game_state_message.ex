@@ -5,6 +5,7 @@ defmodule Scry2.Events.IdentifyDomainEvents.GameStateMessage do
   Handles the bulk of in-game event extraction:
   - GameCompleted (MatchState_GameComplete)
   - DieRolled (DieRollResultsResp)
+  - CommanderRevealed (Command zone of the opening full game state — Brawl)
   - MulliganOffered (MulliganReq)
   - TurnStarted / PhaseChanged (turnInfo delta detection — emitted when turn number or phase changes)
   - Turn actions from annotations (ZoneTransfer, DamageDealt, ModifiedLife, etc.)
@@ -31,7 +32,7 @@ defmodule Scry2.Events.IdentifyDomainEvents.GameStateMessage do
 
   alias Scry2.Events.IdentifyDomainEvents.GREProtocol
   alias Scry2.Events.IdentifyDomainEvents.ZoneTable
-  alias Scry2.Events.Match.{DieRolled, GameCompleted}
+  alias Scry2.Events.Match.{CommanderRevealed, DieRolled, GameCompleted}
   alias Scry2.Events.Permanent.{PermanentStatsChanged, PermanentTapped, PermanentUntapped}
   alias Scry2.Events.Priority.PriorityAssigned
   alias Scry2.Events.Stack.{AbilityActivated, TargetsDeclared, TriggerCreated}
@@ -54,6 +55,7 @@ defmodule Scry2.Events.IdentifyDomainEvents.GameStateMessage do
         match_context[:current_game_number]
       ),
       maybe_build_game_completed(messages, match_id, occurred_at, player_seat),
+      build_commanders_revealed(messages, match_id, occurred_at, player_seat, match_context),
       build_mulligan_offered(messages, match_id, occurred_at, match_context),
       build_turn_structure_events(messages, match_id, occurred_at, match_context),
       build_priority_assigned_events(messages, match_id, occurred_at, match_context),
@@ -151,6 +153,56 @@ defmodule Scry2.Events.IdentifyDomainEvents.GameStateMessage do
          _game_number
        ),
        do: nil
+
+  # ── CommanderRevealed ─────────────────────────────────────────────────
+  #
+  # In a commander format each player's commander starts the game in the
+  # shared Command zone, visible to both clients. The opening full state
+  # (`GameStateType_Full` at `GameStage_Start`) lists those card objects
+  # with their own `ownerSeatId` — the zone itself has no owner. It is the
+  # one place the log names the opponent's commander whether or not it is
+  # ever cast. Later full states (reconnects) and diffs (a commander going
+  # back to the Command zone) restate the same cards and are not read.
+
+  defp build_commanders_revealed(messages, match_id, occurred_at, player_seat, match_context) do
+    Enum.flat_map(messages, fn msg ->
+      with true <- GREProtocol.game_state_message?(msg),
+           %{"type" => "GameStateType_Full"} = game_state <- GREProtocol.extract_game_state(msg),
+           "GameStage_Start" <- get_in(game_state, ["gameInfo", "stage"]) do
+        game_state
+        |> command_zone_cards()
+        |> Enum.map(fn obj ->
+          owner_seat_id = obj["ownerSeatId"]
+
+          %CommanderRevealed{
+            mtga_match_id: match_id,
+            game_number: match_context[:current_game_number],
+            owner_seat_id: owner_seat_id,
+            owner_is_local: owner_seat_id == player_seat,
+            card_arena_id: obj["grpId"],
+            occurred_at: occurred_at
+          }
+        end)
+      else
+        _not_an_opening_full_state -> []
+      end
+    end)
+  end
+
+  # Card objects (not emblems) sitting in any Command zone of this state,
+  # with the identity and owner a commander needs.
+  defp command_zone_cards(game_state) do
+    command_zone_ids =
+      for %{"type" => "ZoneType_Command", "zoneId" => zone_id} <- game_state["zones"] || [],
+          into: MapSet.new(),
+          do: zone_id
+
+    Enum.filter(game_state["gameObjects"] || [], fn obj ->
+      obj["type"] == "GameObjectType_Card" and
+        MapSet.member?(command_zone_ids, obj["zoneId"]) and
+        is_integer(obj["grpId"]) and is_integer(obj["ownerSeatId"])
+    end)
+  end
 
   # ── MulliganOffered ───────────────────────────────────────────────────
 

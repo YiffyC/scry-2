@@ -40,6 +40,27 @@ defmodule Scry2Web.DecksHelpers do
     end
   end
 
+  @doc """
+  True for a deck built for a Brawl format — its matches all have an
+  opponent commander, so the deck page treats a missing commander as a gap
+  worth explaining rather than as "not applicable".
+
+      iex> Scry2Web.DecksHelpers.brawl_deck?(%{format: "Brawl"})
+      true
+
+      iex> Scry2Web.DecksHelpers.brawl_deck?(%{format: "StandardBrawl"})
+      true
+
+      iex> Scry2Web.DecksHelpers.brawl_deck?(%{format: "Standard"})
+      false
+
+      iex> Scry2Web.DecksHelpers.brawl_deck?(%{format: nil})
+      false
+  """
+  @spec brawl_deck?(map()) :: boolean()
+  def brawl_deck?(%{format: format}) when format in ["Brawl", "StandardBrawl"], do: true
+  def brawl_deck?(_deck), do: false
+
   # Delegated to LiveHelpers (imported via `use Scry2Web, :live_view`)
   defdelegate relative_time(dt), to: Scry2Web.LiveHelpers
   defdelegate format_date(dt), to: Scry2Web.LiveHelpers

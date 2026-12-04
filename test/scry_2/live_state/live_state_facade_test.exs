@@ -54,6 +54,82 @@ defmodule Scry2.LiveStateFacadeTest do
     end
   end
 
+  describe "opponent_commanders_by_match_id/1" do
+    test "maps each match to its opponent's commander grpIds" do
+      {:ok, _} =
+        LiveState.record_final("brawl-1", %{
+          reader_version: "0.0.1",
+          opponent_commander_grp_ids: [70_001]
+        })
+
+      {:ok, _} =
+        LiveState.record_final("brawl-2", %{
+          reader_version: "0.0.1",
+          opponent_commander_grp_ids: [70_004, 70_005]
+        })
+
+      assert LiveState.opponent_commanders_by_match_id(["brawl-1", "brawl-2"]) == %{
+               "brawl-1" => [70_001],
+               "brawl-2" => [70_004, 70_005]
+             }
+    end
+
+    test "omits matches with no snapshot, no commander, or only the zero sentinel" do
+      {:ok, _} = LiveState.record_final("standard-1", %{reader_version: "0.0.1"})
+
+      {:ok, _} =
+        LiveState.record_final("empty-1", %{
+          reader_version: "0.0.1",
+          opponent_commander_grp_ids: []
+        })
+
+      {:ok, _} =
+        LiveState.record_final("zero-1", %{
+          reader_version: "0.0.1",
+          opponent_commander_grp_ids: [0]
+        })
+
+      assert LiveState.opponent_commanders_by_match_id([
+               "standard-1",
+               "empty-1",
+               "zero-1",
+               "never-snapshotted"
+             ]) == %{}
+    end
+
+    test "only returns the requested matches" do
+      {:ok, _} =
+        LiveState.record_final("wanted", %{
+          reader_version: "0.0.1",
+          opponent_commander_grp_ids: [70_001]
+        })
+
+      {:ok, _} =
+        LiveState.record_final("other", %{
+          reader_version: "0.0.1",
+          opponent_commander_grp_ids: [70_003]
+        })
+
+      assert LiveState.opponent_commanders_by_match_id(["wanted"]) == %{"wanted" => [70_001]}
+    end
+
+    test "handles more ids than one query chunk" do
+      {:ok, _} =
+        LiveState.record_final("brawl-late", %{
+          reader_version: "0.0.1",
+          opponent_commander_grp_ids: [70_001]
+        })
+
+      ids = Enum.map(1..1_200, &"filler-#{&1}") ++ ["brawl-late"]
+
+      assert LiveState.opponent_commanders_by_match_id(ids) == %{"brawl-late" => [70_001]}
+    end
+
+    test "empty input → empty map" do
+      assert LiveState.opponent_commanders_by_match_id([]) == %{}
+    end
+  end
+
   describe "broadcast_tick/1" do
     test "publishes :tick on live_match:updates" do
       :ok = PubSub.subscribe(Scry2.PubSub, LiveState.updates_topic())

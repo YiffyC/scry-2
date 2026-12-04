@@ -94,6 +94,49 @@ defmodule Scry2Web.DecksLiveTest do
     end
   end
 
+  describe "/decks/:id — commander matchups" do
+    test "overview shows win rate per opponent commander", %{conn: conn} do
+      Factory.create_card(arena_id: 83_001, name: "Kenrith, the Returned King")
+      deck = Factory.create_deck(%{mtga_deck_id: "live-brawl", format: "Brawl"})
+
+      for {match_id, won} <- [{"lb-1", true}, {"lb-2", true}, {"lb-3", false}] do
+        Factory.create_deck_match_result(%{deck: deck, mtga_match_id: match_id, won: won})
+      end
+
+      for match_id <- ["lb-1", "lb-2"] do
+        {:ok, _} =
+          Scry2.LiveState.record_final(match_id, %{
+            reader_version: "0.0.1",
+            opponent_commander_grp_ids: [83_001]
+          })
+      end
+
+      {:ok, _view, html} = live(conn, "/decks/#{deck.mtga_deck_id}")
+
+      assert html =~ "Kenrith, the Returned King"
+      assert html =~ "2W–0L"
+      assert html =~ "Opponent commander known for 2 of 3 matches"
+    end
+
+    test "a Brawl deck with no recorded commander explains why", %{conn: conn} do
+      deck = Factory.create_deck(%{mtga_deck_id: "live-brawl-blind", format: "Brawl"})
+      Factory.create_deck_match_result(%{deck: deck, mtga_match_id: "lbb-1", won: true})
+
+      {:ok, _view, html} = live(conn, "/decks/#{deck.mtga_deck_id}")
+
+      assert html =~ "No opponent commander known for this deck"
+    end
+
+    test "a non-Brawl deck shows no commander section", %{conn: conn} do
+      deck = Factory.create_deck(%{mtga_deck_id: "live-standard", format: "Standard"})
+      Factory.create_deck_match_result(%{deck: deck, mtga_match_id: "ls-1", won: true})
+
+      {:ok, _view, html} = live(conn, "/decks/#{deck.mtga_deck_id}")
+
+      refute html =~ "Vs opponent commander"
+    end
+  end
+
   describe "/decks/:id — export" do
     test "exposes the MTGA clipboard text via data-copy-text", %{conn: conn} do
       deck =

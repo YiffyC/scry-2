@@ -121,6 +121,48 @@ defmodule Scry2.LiveState do
     Repo.one(from s in Snapshot, where: s.mtga_match_id == ^mtga_match_id)
   end
 
+  # Ids per `IN (...)` query. Well under SQLite's bound-parameter limit,
+  # including the 999 ceiling of older builds.
+  @match_id_chunk_size 500
+
+  @doc """
+  The opponent's commander grpIds for each given match, as
+  `%{mtga_match_id => [grp_id]}` — one id, or two for a partner pair.
+
+  Only matches whose final snapshot recorded a commander are present. A
+  non-Brawl match, a match played with memory reading off, and a match
+  with no snapshot at all are simply absent, so callers can tell "no
+  commander known" apart from any particular commander.
+
+  This is the fallback source: `Scry2.Matches.opponent_commanders_by_match_id/1`
+  reads the game log first and asks here only for matches the log does not
+  cover. The snapshot exists only where memory reading ran (Linux).
+  """
+  @spec opponent_commanders_by_match_id([String.t()]) :: %{optional(String.t()) => [integer()]}
+  def opponent_commanders_by_match_id(mtga_match_ids) when is_list(mtga_match_ids) do
+    mtga_match_ids
+    |> Enum.filter(&is_binary/1)
+    |> Enum.uniq()
+    |> Enum.chunk_every(@match_id_chunk_size)
+    |> Enum.flat_map(fn chunk ->
+      Repo.all(
+        from s in Snapshot,
+          where: s.mtga_match_id in ^chunk,
+          where: not is_nil(s.opponent_commander_grp_ids),
+          select: {s.mtga_match_id, s.opponent_commander_grp_ids}
+      )
+    end)
+    |> Enum.flat_map(fn {mtga_match_id, grp_ids} ->
+      # grpId 0 is MTGA's "no card" sentinel; the live match card drops
+      # it the same way.
+      case Enum.filter(grp_ids, &(is_integer(&1) and &1 > 0)) do
+        [] -> []
+        commander_ids -> [{mtga_match_id, commander_ids}]
+      end
+    end)
+    |> Map.new()
+  end
+
   @doc """
   Broadcast a poll-tick update on `live_match:updates`. The state
   machine calls this every ~500 ms during an active match; nothing

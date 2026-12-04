@@ -1105,6 +1105,79 @@ defmodule Scry2.DecksTest do
       test "get_deck_versions returns all member versions via #{member_id}" do
         assert length(Decks.get_deck_versions(unquote(member_id))) == 2
       end
+
+      test "opponent_commander_matchups aggregates the group via #{member_id}" do
+        for {match_id, grp_id} <- [{"mr-a1", 81_001}, {"mr-a2", 81_001}, {"mr-b1", 81_001}] do
+          {:ok, _} =
+            Scry2.LiveState.record_final(match_id, %{
+              reader_version: "0.0.1",
+              opponent_commander_grp_ids: [grp_id]
+            })
+        end
+
+        summary = Decks.opponent_commander_matchups(unquote(member_id))
+
+        assert summary.completed == 3
+        assert [%{total: 3, wins: 2, losses: 1}] = summary.matchups
+      end
+    end
+  end
+
+  describe "opponent_commander_matchups/1" do
+    setup do
+      TestFactory.create_card(arena_id: 81_001, name: "Teferi, Time Raveler")
+      TestFactory.create_card(arena_id: 81_002, name: "Kenrith, the Returned King")
+      deck = TestFactory.create_deck(%{mtga_deck_id: "brawl-deck", format: "Brawl"})
+      %{deck: deck}
+    end
+
+    defp deck_brawl_result!(deck, mtga_match_id, won, commander_grp_ids) do
+      TestFactory.create_deck_match_result(%{deck: deck, mtga_match_id: mtga_match_id, won: won})
+
+      if commander_grp_ids do
+        {:ok, _} =
+          Scry2.LiveState.record_final(mtga_match_id, %{
+            reader_version: "0.0.1",
+            opponent_commander_grp_ids: commander_grp_ids
+          })
+      end
+
+      :ok
+    end
+
+    test "win rate per opponent commander across the deck's matches", %{deck: deck} do
+      deck_brawl_result!(deck, "db-1", true, [81_001])
+      deck_brawl_result!(deck, "db-2", true, [81_001])
+      deck_brawl_result!(deck, "db-3", false, [81_002])
+
+      summary = Decks.opponent_commander_matchups(deck.mtga_deck_id)
+
+      assert [teferi, kenrith] = summary.matchups
+      assert %{commander: "Teferi, Time Raveler", total: 2, wins: 2, win_rate: 100.0} = teferi
+      assert %{commander: "Kenrith, the Returned King", total: 1, wins: 0} = kenrith
+      assert kenrith.win_rate == 0.0
+    end
+
+    test "reports coverage when some matches lack a commander", %{deck: deck} do
+      deck_brawl_result!(deck, "db-1", true, [81_001])
+      deck_brawl_result!(deck, "db-2", false, nil)
+
+      summary = Decks.opponent_commander_matchups(deck.mtga_deck_id)
+
+      assert summary.attributed == 1
+      assert summary.completed == 2
+    end
+
+    test "only counts the deck's own matches", %{deck: deck} do
+      other = TestFactory.create_deck(%{mtga_deck_id: "other-deck", format: "Brawl"})
+
+      deck_brawl_result!(deck, "db-mine", true, [81_001])
+      deck_brawl_result!(other, "db-theirs", false, [81_001])
+
+      summary = Decks.opponent_commander_matchups(deck.mtga_deck_id)
+
+      assert [%{total: 1, wins: 1}] = summary.matchups
+      assert summary.completed == 1
     end
   end
 

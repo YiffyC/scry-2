@@ -16,7 +16,7 @@ defmodule Scry2Web.MatchesLive do
   alias Scry2.Topics
   alias Scry2Web.CardImages
   alias Scry2Web.DeckRendering
-  alias Scry2Web.Components.{RankBadge, RevealedCardsCard}
+  alias Scry2Web.Components.{CommanderMatchupsCard, RankBadge, RevealedCardsCard}
   alias Scry2Web.Live.MatchBoardView
   alias Scry2Web.MatchesHelpers
 
@@ -160,7 +160,7 @@ defmodule Scry2Web.MatchesLive do
     list_opts = filter_opts ++ [limit: @per_page, offset: (page - 1) * @per_page]
     format_counts_opts = Keyword.delete(filter_opts, :format)
 
-    # Five independent read queries — fan out under the shared
+    # Six independent read queries — fan out under the shared
     # Task.Supervisor. SQLite WAL allows concurrent readers, so this
     # cuts perceived latency on every chip click. `ordered: true`
     # preserves positional binding to {key, result} below.
@@ -169,7 +169,8 @@ defmodule Scry2Web.MatchesLive do
       {:cumulative_series, cumulative_series},
       {:category_counts, category_counts},
       {:format_counts, format_counts},
-      {:matches, matches}
+      {:matches, matches},
+      {:commander_matchups, commander_matchups}
     ] =
       Scry2.TaskSupervisor
       |> Task.Supervisor.async_stream_nolink(
@@ -178,10 +179,11 @@ defmodule Scry2Web.MatchesLive do
           {:cumulative_series, fn -> Matches.rolling_win_rate(rolling_opts) end},
           {:category_counts, fn -> Matches.category_counts(filter_opts) end},
           {:format_counts, fn -> Matches.format_counts(format_counts_opts) end},
-          {:matches, fn -> Matches.list_matches(list_opts) end}
+          {:matches, fn -> Matches.list_matches(list_opts) end},
+          {:commander_matchups, fn -> Matches.opponent_commander_matchups(filter_opts) end}
         ],
         fn {key, fun} -> {key, fun.()} end,
-        max_concurrency: 5,
+        max_concurrency: 6,
         ordered: true,
         timeout: :timer.seconds(30)
       )
@@ -194,6 +196,7 @@ defmodule Scry2Web.MatchesLive do
       winrate_period: winrate_period,
       matches: enrich_deck_links(matches),
       stats: stats,
+      commander_matchups: commander_matchups,
       cumulative_series: cumulative_series,
       category_counts: category_counts,
       format_counts: format_counts,
@@ -290,6 +293,13 @@ defmodule Scry2Web.MatchesLive do
         cumulative_series={@cumulative_series}
         show_all_formats={@show_all_formats}
         winrate_period={@winrate_period}
+      />
+
+      <%!-- Brawl matchups: win rate per opponent commander --%>
+      <CommanderMatchupsCard.card
+        id="matches-commander-matchups"
+        summary={@commander_matchups}
+        class="mb-6"
       />
 
       <%!-- Active-match live card (visible while a match is in flight) --%>

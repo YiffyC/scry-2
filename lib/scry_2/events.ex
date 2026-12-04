@@ -866,6 +866,7 @@ defmodule Scry2.Events do
     "card_drawn" => Scry2.Events.Gameplay.CardDrawn,
     "card_exiled" => Scry2.Events.Gameplay.CardExiled,
     "combat_damage_dealt" => Scry2.Events.Gameplay.CombatDamageDealt,
+    "commander_revealed" => Scry2.Events.Match.CommanderRevealed,
     "counter_added" => Scry2.Events.Gameplay.CounterAdded,
     "deck_deleted" => Scry2.Events.Deck.DeckDeleted,
     "deck_inventory" => Scry2.Events.Deck.DeckInventory,

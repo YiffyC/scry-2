@@ -2,7 +2,8 @@ defmodule Scry2.Matches do
   @moduledoc """
   Context module for recorded matches, games, and deck submissions.
 
-  Owns tables: `matches_matches`, `matches_games`, `matches_deck_submissions`.
+  Owns tables: `matches_matches`, `matches_games`, `matches_deck_submissions`,
+  `matches_revealed_cards`, `matches_commanders`.
 
   PubSub role:
     * subscribes to `"domain:events"` (via `Scry2.Matches.MatchProjection`)
@@ -14,10 +15,11 @@ defmodule Scry2.Matches do
 
   import Ecto.Query
 
-  alias Scry2.Analytics.RollingWindow
+  alias Scry2.Analytics.{CommanderMatchups, RollingWindow}
+  alias Scry2.Cards
   alias Scry2.LiveState
   alias Scry2.LiveState.{RankClass, Snapshot}
-  alias Scry2.Matches.{DeckSubmission, Game, Match, RevealedCard}
+  alias Scry2.Matches.{Commander, DeckSubmission, Game, Match, RevealedCard}
   alias Scry2.Ranks.Format, as: RankFormat
   alias Scry2.Repo
   alias Scry2.Topics
@@ -422,6 +424,43 @@ defmodule Scry2.Matches do
   defp exclude_blank_strings(query, field), do: where(query, [m], field(m, ^field) != "")
 
   @doc """
+  Win rate against each opponent commander (Brawl) over the completed
+  matches selected by `opts` — the same filters as `aggregate_stats/1`.
+
+  The commander comes from `opponent_commanders_by_match_id/1` (the game
+  log, then the memory reader's snapshot) at query time rather than being
+  copied onto `matches_matches`, so this projection stays free of it and
+  a rebuild of either side never desynchronises the two.
+
+  Returns `t:Scry2.Analytics.CommanderMatchups.summary/0`. Matches with no
+  known commander count toward `:completed` only.
+  """
+  @spec opponent_commander_matchups(keyword()) :: CommanderMatchups.summary()
+  def opponent_commander_matchups(opts \\ []) do
+    opts
+    |> base_query()
+    |> where([m], not is_nil(m.won) and not is_nil(m.mtga_match_id))
+    |> select([m], %{mtga_match_id: m.mtga_match_id, won: m.won, started_at: m.started_at})
+    |> Repo.all()
+    |> commander_matchups_for()
+  end
+
+  defp commander_matchups_for(results) do
+    commanders =
+      results
+      |> Enum.map(& &1.mtga_match_id)
+      |> opponent_commanders_by_match_id()
+
+    names =
+      case CommanderMatchups.arena_ids(commanders) do
+        [] -> %{}
+        arena_ids -> Cards.names_by_arena_ids(arena_ids)
+      end
+
+    CommanderMatchups.aggregate(results, commanders, names)
+  end
+
+  @doc """
   Returns one win-rate data point per completed match for the chart,
   computed over a rolling time window. With `:days` set to N, each point
   is the win rate over matches in `[match.started_at - N days,
@@ -700,5 +739,84 @@ defmodule Scry2.Matches do
         where: card.mtga_match_id == ^mtga_match_id,
         order_by: [asc: card.seat_id, asc: card.current_zone, asc: card.arena_id]
     )
+  end
+
+  # ── Commanders (Brawl) ─────────────────────────────────────────────
+
+  @doc """
+  Record one seat's commander for a match. Idempotent: re-sighting the
+  same `(match, seat, arena_id)` — a later game of the match, a repeated
+  opening state — changes nothing.
+
+  Called only by `Scry2.Matches.CommanderProjection`.
+  """
+  @spec record_commander!(map()) :: :ok
+  def record_commander!(attrs) do
+    now = DateTime.utc_now()
+
+    row = %{
+      mtga_match_id: attrs.mtga_match_id,
+      seat_id: attrs.seat_id,
+      is_local: attrs[:is_local],
+      arena_id: attrs.arena_id,
+      inserted_at: now,
+      updated_at: now
+    }
+
+    {_count, _} =
+      Repo.insert_all(Commander, [row],
+        on_conflict: :nothing,
+        conflict_target: [:mtga_match_id, :seat_id, :arena_id]
+      )
+
+    :ok
+  end
+
+  # Ids per `IN (...)` query. Well under SQLite's bound-parameter limit,
+  # including the 999 ceiling of older builds.
+  @match_id_chunk_size 500
+
+  @doc """
+  The opponent's commander grpIds for each given match, as
+  `%{mtga_match_id => [grp_id]}` — one id, or two for a partner pair.
+
+  Two sources, the first that knows a match wins:
+
+    1. the game log — `matches_commanders`, projected from the Command zone
+       of each game's opening state. Every platform, every match whose raw
+       events are retained.
+    2. the memory reader's end-of-match snapshot
+       (`Scry2.LiveState.opponent_commanders_by_match_id/1`), for matches the
+       log no longer covers.
+
+  Matches with no known opponent commander are absent, so callers can
+  tell "unknown" apart from any particular commander.
+  """
+  @spec opponent_commanders_by_match_id([String.t()]) ::
+          %{optional(String.t()) => [integer()]}
+  def opponent_commanders_by_match_id(mtga_match_ids) when is_list(mtga_match_ids) do
+    ids = mtga_match_ids |> Enum.filter(&is_binary/1) |> Enum.uniq()
+
+    from_log =
+      ids
+      |> Enum.chunk_every(@match_id_chunk_size)
+      |> Enum.flat_map(fn chunk ->
+        Repo.all(
+          from commander in Commander,
+            where: commander.mtga_match_id in ^chunk and commander.is_local == false,
+            order_by: [asc: commander.mtga_match_id, asc: commander.arena_id],
+            select: {commander.mtga_match_id, commander.arena_id}
+        )
+      end)
+      |> Enum.group_by(fn {match_id, _} -> match_id end, fn {_, arena_id} -> arena_id end)
+      |> Map.new(fn {match_id, arena_ids} -> {match_id, Enum.uniq(arena_ids)} end)
+
+    from_memory =
+      case Enum.reject(ids, &Map.has_key?(from_log, &1)) do
+        [] -> %{}
+        missing -> LiveState.opponent_commanders_by_match_id(missing)
+      end
+
+    Map.merge(from_memory, from_log)
   end
 end

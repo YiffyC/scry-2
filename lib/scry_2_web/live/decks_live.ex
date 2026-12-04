@@ -22,6 +22,7 @@ defmodule Scry2Web.DecksLive do
   alias Scry2.Decks.MtgaClipboardFormat
   alias Scry2.Topics
   alias Scry2Web.CardImages
+  alias Scry2Web.Components.CommanderMatchupsCard
   alias Scry2Web.Components.DeckExport
   alias Scry2Web.DeckRendering
   alias Scry2Web.DeckRendering.Ownership
@@ -52,6 +53,7 @@ defmodule Scry2Web.DecksLive do
        card_index: [],
        export_text: "",
        performance: nil,
+       commander_matchups: nil,
        versions: [],
        version_matches: %{},
        matches: [],
@@ -500,6 +502,7 @@ defmodule Scry2Web.DecksLive do
         <% :overview -> %>
           <.overview_tab
             performance={@performance}
+            commander_matchups={@commander_matchups}
             deck={@deck}
             cards_by_arena_id={@cards_by_arena_id}
             cached_ids={@cached_card_ids}
@@ -588,6 +591,7 @@ defmodule Scry2Web.DecksLive do
   attr :winrate_period, :string, required: true
   attr :prefs, DeckRendering.CompositionPrefs, required: true
   attr :assessment, :any, required: true
+  attr :commander_matchups, :map, default: nil
 
   defp overview_tab(assigns) do
     assigns =
@@ -601,6 +605,14 @@ defmodule Scry2Web.DecksLive do
     <div class="space-y-8">
       <%!-- Performance --%>
       <.performance_section performance={@performance} winrate_period={@winrate_period} />
+
+      <%!-- Brawl matchups: win rate per opponent commander --%>
+      <CommanderMatchupsCard.card
+        :if={@commander_matchups}
+        id="deck-commander-matchups"
+        summary={@commander_matchups}
+        show_coverage={DecksHelpers.brawl_deck?(@deck)}
+      />
 
       <.empty_state :if={@composition_empty?}>
         No composition data available. A DeckUpdated event is needed to show the current list.
@@ -1668,6 +1680,10 @@ defmodule Scry2Web.DecksLive do
         {[], %{}}
       end
 
+    # Overview-only, like the collection assessment: other tabs don't show it.
+    commander_matchups =
+      if tab == :overview, do: Decks.opponent_commander_matchups(deck.mtga_deck_id)
+
     {mulligan_analytics, mulligan_heatmap, card_performance} =
       if tab == :analysis do
         {
@@ -1699,6 +1715,7 @@ defmodule Scry2Web.DecksLive do
       assessment: overview_assessment(tab, deck, export_cards),
       deck: deck,
       performance: performance,
+      commander_matchups: commander_matchups,
       match_count: match_count,
       version_count: version_count,
       versions: versions,

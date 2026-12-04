@@ -267,6 +267,115 @@ defmodule Scry2.MatchesTest do
     end
   end
 
+  describe "opponent_commander_matchups/1" do
+    defp brawl_match!(mtga_match_id, won, commander_grp_ids, attrs \\ %{}) do
+      match =
+        TestFactory.create_match(
+          Map.merge(%{mtga_match_id: mtga_match_id, won: won, format: "Brawl"}, Map.new(attrs))
+        )
+
+      {:ok, _snapshot} =
+        Scry2.LiveState.record_final(mtga_match_id, %{
+          reader_version: "0.0.1",
+          opponent_commander_grp_ids: commander_grp_ids
+        })
+
+      match
+    end
+
+    setup do
+      TestFactory.create_card(arena_id: 80_001, name: "Teferi, Time Raveler")
+      TestFactory.create_card(arena_id: 80_002, name: "Teferi, Time Raveler")
+      TestFactory.create_card(arena_id: 80_003, name: "Kenrith, the Returned King")
+      :ok
+    end
+
+    test "groups completed matches by the opponent's commander name" do
+      brawl_match!("cm-1", true, [80_001])
+      brawl_match!("cm-2", false, [80_002])
+      brawl_match!("cm-3", true, [80_003])
+
+      summary = Matches.opponent_commander_matchups()
+
+      assert summary.attributed == 3
+      assert summary.completed == 3
+
+      teferi = Enum.find(summary.matchups, &(&1.commander == "Teferi, Time Raveler"))
+      assert teferi.total == 2
+      assert teferi.wins == 1
+      assert teferi.win_rate == 50.0
+      assert teferi.arena_ids == [80_001, 80_002]
+
+      kenrith = Enum.find(summary.matchups, &(&1.commander == "Kenrith, the Returned King"))
+      assert kenrith.total == 1
+      assert kenrith.win_rate == 100.0
+    end
+
+    test "reads commanders from the game log, no memory snapshot needed" do
+      TestFactory.create_match(%{mtga_match_id: "log-1", won: true, format: "Brawl"})
+      TestFactory.create_match(%{mtga_match_id: "log-2", won: false, format: "Brawl"})
+
+      for match_id <- ["log-1", "log-2"] do
+        Matches.record_commander!(%{
+          mtga_match_id: match_id,
+          seat_id: 1,
+          is_local: false,
+          arena_id: 80_003
+        })
+
+        # The local player's own commander is never an opponent matchup.
+        Matches.record_commander!(%{
+          mtga_match_id: match_id,
+          seat_id: 2,
+          is_local: true,
+          arena_id: 80_001
+        })
+      end
+
+      summary = Matches.opponent_commander_matchups()
+
+      assert [%{commander: "Kenrith, the Returned King", total: 2, wins: 1}] = summary.matchups
+    end
+
+    test "matches without a commander snapshot count toward completed only" do
+      brawl_match!("cm-1", true, [80_001])
+      TestFactory.create_match(%{mtga_match_id: "standard-1", won: false, format: "Ranked"})
+
+      summary = Matches.opponent_commander_matchups()
+
+      assert summary.attributed == 1
+      assert summary.completed == 2
+    end
+
+    test "ignores matches still in progress" do
+      brawl_match!("cm-1", true, [80_001])
+      brawl_match!("cm-live", nil, [80_001])
+
+      summary = Matches.opponent_commander_matchups()
+
+      assert summary.completed == 1
+      assert [%{total: 1}] = summary.matchups
+    end
+
+    test "honours the same filters as aggregate_stats/1" do
+      player = TestFactory.create_player()
+      other = TestFactory.create_player()
+
+      brawl_match!("cm-mine", true, [80_001], player_id: player.id)
+      brawl_match!("cm-theirs", false, [80_001], player_id: other.id)
+      brawl_match!("cm-other-format", false, [80_003], player_id: player.id, format: "Play")
+
+      summary = Matches.opponent_commander_matchups(player_id: player.id, format: "Brawl")
+
+      assert [%{commander: "Teferi, Time Raveler", total: 1, wins: 1}] = summary.matchups
+      assert summary.completed == 1
+    end
+
+    test "returns an empty table when nothing has been played" do
+      assert Matches.opponent_commander_matchups() == %{matchups: [], attributed: 0, completed: 0}
+    end
+  end
+
   describe "recent_results/1" do
     test "returns the last N completed match results newest first" do
       TestFactory.create_match(%{won: true, started_at: ~U[2026-01-01 12:00:00Z]})

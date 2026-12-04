@@ -2,6 +2,7 @@ defmodule Scry2.Events.IdentifyDomainEvents.GameStateMessageTest do
   use ExUnit.Case, async: true
 
   alias Scry2.Events.IdentifyDomainEvents
+  alias Scry2.Events.Match.CommanderRevealed
   alias Scry2.Events.Turn.{TurnStarted, PhaseChanged}
   alias Scry2.MtgaLogIngestion.{Event, EventRecord, ExtractEventsFromLog}
 
@@ -705,6 +706,133 @@ defmodule Scry2.Events.IdentifyDomainEvents.GameStateMessageTest do
       for draw <- Enum.filter(events, &match?(%Scry2.Events.Gameplay.CardDrawn{}, &1)) do
         assert draw.is_self_draw == draw.owner_is_local
       end
+    end
+  end
+
+  describe "CommanderRevealed" do
+    defp commanders(events), do: Enum.filter(events, &match?(%CommanderRevealed{}, &1))
+
+    defp gre_record(game_state) do
+      %EventRecord{
+        id: 1,
+        event_type: "GreToClientEvent",
+        mtga_timestamp: ~U[2026-12-04 14:21:15Z],
+        file_offset: 0,
+        source_file: "Player.log",
+        raw_json:
+          Jason.encode!(%{
+            "greToClientEvent" => %{
+              "greToClientMessages" => [
+                %{
+                  "type" => "GREMessageType_GameStateMessage",
+                  "systemSeatIds" => [2],
+                  "gameStateMessage" => game_state
+                }
+              ]
+            }
+          }),
+        processed: false
+      }
+    end
+
+    defp opening_state(overrides) do
+      Map.merge(
+        %{
+          "type" => "GameStateType_Full",
+          "gameInfo" => %{"matchID" => "brawl-match", "stage" => "GameStage_Start"},
+          "zones" => [
+            %{
+              "zoneId" => 26,
+              "type" => "ZoneType_Command",
+              "visibility" => "Visibility_Public",
+              "objectInstanceIds" => [245]
+            }
+          ],
+          "gameObjects" => [
+            %{
+              "instanceId" => 245,
+              "grpId" => 69_451,
+              "type" => "GameObjectType_Card",
+              "zoneId" => 26,
+              "ownerSeatId" => 1
+            }
+          ]
+        },
+        overrides
+      )
+    end
+
+    test "names both seats' commanders from a real Brawl game start" do
+      # Real block (2026-12): ConnectResp + DieRollResultsResp + the opening
+      # full game state, local player on seat 2. The Command zone (26) has no
+      # owner; each card object in it carries its own ownerSeatId.
+      record = record_from_fixture("gre_to_client_event_brawl_game_start.log")
+      {events, []} = IdentifyDomainEvents.translate(record, @self_user_id, %{})
+
+      assert [opponent, local] = Enum.sort_by(commanders(events), & &1.owner_seat_id)
+
+      assert %CommanderRevealed{
+               mtga_match_id: "40f8c695-866a-476d-9f9b-cc06a10d0ce6",
+               game_number: 1,
+               owner_seat_id: 1,
+               owner_is_local: false,
+               card_arena_id: 69_451
+             } = opponent
+
+      assert %CommanderRevealed{owner_seat_id: 2, owner_is_local: true, card_arena_id: 80_364} =
+               local
+    end
+
+    test "a non-commander game start reveals no commander" do
+      # Same opening shape, empty Command zone.
+      record = record_from_fixture("gre_to_client_event_connect_resp.log")
+      {events, []} = IdentifyDomainEvents.translate(record, @self_user_id, %{})
+
+      assert commanders(events) == []
+    end
+
+    test "reads only the opening full state, not later diffs" do
+      record = gre_record(opening_state(%{"type" => "GameStateType_Diff"}))
+      {events, []} = IdentifyDomainEvents.translate(record, @self_user_id, %{})
+
+      assert commanders(events) == []
+    end
+
+    test "ignores a full state outside game start (reconnect mid-game)" do
+      state =
+        opening_state(%{
+          "gameInfo" => %{"matchID" => "brawl-match", "stage" => "GameStage_Play"}
+        })
+
+      {events, []} = IdentifyDomainEvents.translate(gre_record(state), @self_user_id, %{})
+
+      assert commanders(events) == []
+    end
+
+    test "ignores non-card objects in the Command zone (emblems)" do
+      state =
+        opening_state(%{
+          "gameObjects" => [
+            %{
+              "instanceId" => 245,
+              "grpId" => 12_345,
+              "type" => "GameObjectType_Emblem",
+              "zoneId" => 26,
+              "ownerSeatId" => 1
+            }
+          ]
+        })
+
+      {events, []} = IdentifyDomainEvents.translate(gre_record(state), @self_user_id, %{})
+
+      assert commanders(events) == []
+    end
+
+    test "resolves the local role from the batch's seat" do
+      {events, []} =
+        IdentifyDomainEvents.translate(gre_record(opening_state(%{})), @self_user_id, %{})
+
+      assert [%CommanderRevealed{owner_seat_id: 1, owner_is_local: false}] = commanders(events)
     end
   end
 end

@@ -15,7 +15,7 @@ defmodule Scry2.Decks do
 
   import Ecto.Query
 
-  alias Scry2.Analytics.RollingWindow
+  alias Scry2.Analytics.{CommanderMatchups, RollingWindow}
   alias Scry2.DeckList
 
   alias Scry2.Decks.{
@@ -626,6 +626,42 @@ defmodule Scry2.Decks do
       |> Repo.one()
 
     %{bo1: bo1_count || 0, bo3: bo3_count || 0}
+  end
+
+  @doc """
+  Win rate against each opponent commander (Brawl) across every completed
+  match of the deck's decklist group, Bo1 and Bo3 together.
+
+  The commander comes from `Scry2.Matches.opponent_commanders_by_match_id/1`
+  (the game log, then the memory reader's snapshot) at query time; see
+  `Scry2.Analytics.CommanderMatchups` for how matchups are keyed.
+
+  Returns `t:Scry2.Analytics.CommanderMatchups.summary/0`. `:completed`
+  counts every completed match of the deck, so `:attributed` below it
+  means some matches have no known opponent commander.
+  """
+  @spec opponent_commander_matchups(String.t()) :: CommanderMatchups.summary()
+  def opponent_commander_matchups(mtga_deck_id) when is_binary(mtga_deck_id) do
+    member_ids = group_member_ids(mtga_deck_id)
+
+    results =
+      MatchResult
+      |> where([mr], mr.mtga_deck_id in ^member_ids and not is_nil(mr.won))
+      |> select([mr], %{mtga_match_id: mr.mtga_match_id, won: mr.won, started_at: mr.started_at})
+      |> Repo.all()
+
+    commanders =
+      results
+      |> Enum.map(& &1.mtga_match_id)
+      |> Scry2.Matches.opponent_commanders_by_match_id()
+
+    names =
+      case CommanderMatchups.arena_ids(commanders) do
+        [] -> %{}
+        arena_ids -> Scry2.Cards.names_by_arena_ids(arena_ids)
+      end
+
+    CommanderMatchups.aggregate(results, commanders, names)
   end
 
   defp apply_format_filter(query, :bo3) do

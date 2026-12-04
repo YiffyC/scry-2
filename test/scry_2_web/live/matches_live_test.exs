@@ -37,6 +37,44 @@ defmodule Scry2Web.MatchesLiveTest do
     end
   end
 
+  describe "match index — commander matchups" do
+    test "shows win rate against each recorded opponent commander", %{
+      conn: conn,
+      player: player
+    } do
+      Factory.create_card(arena_id: 82_001, name: "Teferi, Time Raveler")
+
+      for {match_id, won} <- [{"cm-live-1", true}, {"cm-live-2", false}] do
+        Factory.create_match(
+          mtga_match_id: match_id,
+          player_id: player.id,
+          format: "Brawl",
+          won: won
+        )
+
+        {:ok, _} =
+          Scry2.LiveState.record_final(match_id, %{
+            reader_version: "0.0.1",
+            opponent_commander_grp_ids: [82_001]
+          })
+      end
+
+      {:ok, _view, html} = live(conn, ~p"/matches")
+
+      assert html =~ "Vs opponent commander"
+      assert html =~ "Teferi, Time Raveler"
+      assert html =~ "1W–1L"
+    end
+
+    test "is absent when no match has a recorded commander", %{conn: conn, player: player} do
+      Factory.create_match(mtga_match_id: "no-cmd-1", player_id: player.id, won: true)
+
+      {:ok, _view, html} = live(conn, ~p"/matches")
+
+      refute html =~ "Vs opponent commander"
+    end
+  end
+
   describe "match detail — opponent + rank display" do
     test "renders memory-enriched opponent screen name and rank", %{conn: conn} do
       match =
