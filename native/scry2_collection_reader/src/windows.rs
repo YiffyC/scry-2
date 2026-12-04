@@ -1,16 +1,18 @@
-//! Windows backend. Process discovery is implemented first; memory reads
-//! and mapped-region enumeration remain explicitly unavailable.
+//! Windows backend. Process discovery and exact memory reads are available;
+//! mapped-region enumeration remains explicitly unavailable.
 
 use std::mem::{size_of, zeroed};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER,
-    ERROR_NO_MORE_FILES, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_INVALID_ADDRESS, ERROR_INVALID_HANDLE,
+    ERROR_INVALID_PARAMETER, ERROR_NOACCESS, ERROR_NO_MORE_FILES, ERROR_PARTIAL_COPY, HANDLE,
+    INVALID_HANDLE_VALUE,
 };
+use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
 };
 
 use crate::{MapEntry, PlatformError};
@@ -71,8 +73,50 @@ fn executable_path(pid: u32) -> Option<String> {
     }
 }
 
-pub fn read_bytes(_pid: i32, _addr: u64, _size: usize) -> Result<Vec<u8>, PlatformError> {
-    Err(PlatformError::NotImplemented)
+pub fn read_bytes(pid: i32, addr: u64, size: usize) -> Result<Vec<u8>, PlatformError> {
+    // Match the Linux contract: an empty read requires no process access.
+    if size == 0 {
+        return Ok(Vec::new());
+    }
+    if pid <= 0 {
+        return Err(PlatformError::NoProcess);
+    }
+    let address = usize::try_from(addr).map_err(|_| PlatformError::Unmapped)?;
+    address.checked_add(size).ok_or(PlatformError::Unmapped)?;
+    // SAFETY: request read-only memory access, without inheriting the handle.
+    let handle = Handle::new(unsafe { OpenProcess(PROCESS_VM_READ, 0, pid as u32) })?;
+    let mut buffer = Vec::new();
+    buffer
+        .try_reserve_exact(size)
+        .map_err(|_| PlatformError::IoError)?;
+    buffer.resize(size, 0u8);
+    let mut bytes_read = 0usize;
+    // SAFETY: the destination owns `size` writable bytes. The source is never
+    // dereferenced by Rust; Windows validates it in the target process.
+    let ok = unsafe {
+        ReadProcessMemory(
+            handle.0,
+            address as *const _,
+            buffer.as_mut_ptr().cast(),
+            size,
+            &mut bytes_read,
+        )
+    };
+    if ok == 0 {
+        // SAFETY: preserve the error immediately after ReadProcessMemory.
+        let code = unsafe { GetLastError() };
+        return Err(match code {
+            ERROR_PARTIAL_COPY
+            | ERROR_NOACCESS
+            | ERROR_INVALID_ADDRESS
+            | ERROR_INVALID_PARAMETER => PlatformError::Unmapped,
+            other => platform_error(other),
+        });
+    }
+    if bytes_read != size {
+        return Err(PlatformError::Unmapped);
+    }
+    Ok(buffer)
 }
 
 pub fn list_maps(_pid: i32) -> Result<Vec<MapEntry>, PlatformError> {
@@ -154,11 +198,92 @@ mod tests {
     }
 
     #[test]
-    fn unimplemented_memory_operations_stay_explicit() {
-        assert!(matches!(
-            read_bytes(1, 0, 1),
-            Err(PlatformError::NotImplemented)
-        ));
+    fn mapped_regions_remain_explicitly_unimplemented() {
         assert!(matches!(list_maps(1), Err(PlatformError::NotImplemented)));
+    }
+    #[test]
+    fn reads_exact_bytes_from_this_windows_process() -> Result<(), PlatformError> {
+        let data = [0u8, 1, 127, 128, 255, 42];
+        let bytes = read_bytes(std::process::id() as i32, data.as_ptr() as u64, data.len())?;
+        assert_eq!(bytes, data);
+        Ok(())
+    }
+
+    #[test]
+    fn empty_read_needs_no_process_or_address() -> Result<(), PlatformError> {
+        assert!(read_bytes(-1, u64::MAX, 0)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_process_ids_are_reported() {
+        assert!(matches!(read_bytes(0, 1, 1), Err(PlatformError::NoProcess)));
+        assert!(matches!(
+            read_bytes(-1, 1, 1),
+            Err(PlatformError::NoProcess)
+        ));
+    }
+
+    #[test]
+    fn invalid_and_overflowing_addresses_are_not_partial_successes() {
+        let pid = std::process::id() as i32;
+        assert!(matches!(
+            read_bytes(pid, 0, 1),
+            Err(PlatformError::Unmapped)
+        ));
+        assert!(matches!(
+            read_bytes(pid, u64::MAX, 2),
+            Err(PlatformError::Unmapped)
+        ));
+    }
+
+    #[test]
+    fn crossing_into_an_inaccessible_page_rejects_the_whole_read() {
+        use windows_sys::Win32::System::Memory::{
+            VirtualAlloc, VirtualFree, VirtualProtect, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE,
+            PAGE_NOACCESS, PAGE_READWRITE,
+        };
+        use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
+        // SAFETY: SYSTEM_INFO is a plain Win32 output structure.
+        let mut info: SYSTEM_INFO = unsafe { zeroed() };
+        // SAFETY: info points to writable, initialized storage.
+        unsafe { GetSystemInfo(&mut info) };
+        let page_size = info.dwPageSize as usize;
+        assert!(page_size > 0);
+        // SAFETY: Windows chooses an address and commits two private pages.
+        let base = unsafe {
+            VirtualAlloc(
+                std::ptr::null(),
+                page_size * 2,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_READWRITE,
+            )
+        };
+        assert!(!base.is_null());
+        struct Pages(*mut std::ffi::c_void);
+        impl Drop for Pages {
+            fn drop(&mut self) {
+                // SAFETY: this test owns the allocation; release its whole region.
+                unsafe { VirtualFree(self.0, 0, MEM_RELEASE) };
+            }
+        }
+        let _pages = Pages(base);
+        let mut previous = 0u32;
+        // SAFETY: the first page belongs to this test and is writable.
+        unsafe { std::ptr::write_bytes(base.cast::<u8>(), 42, page_size) };
+        // SAFETY: the second page is within the live, page-aligned allocation.
+        let protected = unsafe {
+            VirtualProtect(
+                base.cast::<u8>().add(page_size).cast(),
+                page_size,
+                PAGE_NOACCESS,
+                &mut previous,
+            )
+        };
+        assert_ne!(protected, 0);
+        assert!(matches!(
+            read_bytes(std::process::id() as i32, base as u64, page_size + 1),
+            Err(PlatformError::Unmapped)
+        ));
     }
 }
