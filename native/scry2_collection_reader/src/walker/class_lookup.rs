@@ -139,18 +139,30 @@ where
         return None;
     }
 
+    // Mono owns one contiguous bucket array. A single bounded read avoids
+    // thousands of cross-process syscalls on cold discovery, especially on
+    // Windows. If it is temporarily unreadable, preserve per-bucket recovery.
+    let buckets = read_mem(table_ptr, size.checked_mul(POINTER_SIZE)?);
     let target_bytes = target_name.as_bytes();
     let mut visited = 0usize;
     for bucket_idx in 0..size {
         let bucket_slot_addr =
             table_ptr.checked_add((bucket_idx as u64).checked_mul(POINTER_SIZE as u64)?)?;
-        let bucket_buf = match read_mem(bucket_slot_addr, POINTER_SIZE) {
-            Some(b) => b,
-            None => continue,
-        };
-        let mut node = match mono::read_ptr(&bucket_buf, 0, 0) {
-            Some(p) => p,
-            None => continue,
+        let mut node = match buckets
+            .as_deref()
+            .and_then(|bytes| mono::read_ptr(bytes, bucket_idx * POINTER_SIZE, 0))
+        {
+            Some(pointer) => pointer,
+            None => {
+                let bucket_buf = match read_mem(bucket_slot_addr, POINTER_SIZE) {
+                    Some(bytes) => bytes,
+                    None => continue,
+                };
+                match mono::read_ptr(&bucket_buf, 0, 0) {
+                    Some(pointer) => pointer,
+                    None => continue,
+                }
+            }
         };
         while node != 0 {
             visited += 1;
@@ -492,6 +504,45 @@ mod tests {
         let addrs = build_image(&mut mem, &[vec!["PAPA"], vec!["PAPA"]]);
         let hit = run(&mem, "PAPA").ok_or("at least one PAPA must match")?;
         assert_eq!(hit, addrs[0]);
+        Ok(())
+    }
+    #[test]
+    fn batches_a_large_bucket_array_in_one_remote_read() -> Result<(), String> {
+        use std::cell::Cell;
+        let mut mem = FakeMem::default();
+        let mut entries = vec![vec![]; 4096];
+        entries[4095] = vec!["PAPA"];
+        let addresses = build_image(&mut mem, &entries);
+        let bucket_reads = Cell::new(0);
+        let offsets = MonoOffsets::mtga_default();
+        let result = find_class_by_name(&offsets, IMAGE_ADDR, "PAPA", |address, length| {
+            if address >= TABLE_PTR && address < TABLE_PTR + 4096 * POINTER_SIZE as u64 {
+                bucket_reads.set(bucket_reads.get() + 1);
+            }
+            mem.read(address, length)
+        })
+        .ok_or("class in the last bucket must resolve")?;
+        assert_eq!(result, addresses[0]);
+        assert_eq!(bucket_reads.get(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_batch_falls_back_and_skips_an_unreadable_bucket() -> Result<(), String> {
+        let mut mem = FakeMem::default();
+        let addresses = build_image(&mut mem, &[vec![], vec![], vec!["PAPA"]]);
+        let offsets = MonoOffsets::mtga_default();
+        let result = find_class_by_name(&offsets, IMAGE_ADDR, "PAPA", |address, length| {
+            if (address == TABLE_PTR && length == 3 * POINTER_SIZE)
+                || address == TABLE_PTR + POINTER_SIZE as u64
+            {
+                None
+            } else {
+                mem.read(address, length)
+            }
+        })
+        .ok_or("readable bucket must resolve even when the batch fails")?;
+        assert_eq!(result, addresses[0]);
         Ok(())
     }
 }

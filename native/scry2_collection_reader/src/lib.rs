@@ -239,7 +239,8 @@ fn walk_collection_nif(
 ) -> Result<WalkSnapshot, WalkErrorWire> {
     let maps = platform::list_maps(pid).map_err(|_| WalkErrorWire::MonoDllReadFailed)?;
     let counter = AtomicU64::new(0);
-    let inner = |addr: u64, len: usize| platform::read_bytes(pid, addr, len).ok();
+    let process_reader = platform::ProcessReader::open(pid).ok();
+    let inner = |addr: u64, len: usize| process_reader.as_ref()?.read_bytes(addr, len).ok();
     let deadline = Instant::now() + WALK_WALL_CLOCK_BUDGET;
     let read_mem = bounded_with_deadline(&counter, WALK_READ_BUDGET, deadline, inner);
     let result = walker::run::walk_collection_cached(
@@ -254,7 +255,8 @@ fn walk_collection_nif(
     );
     let snap = retry_invalidating_on_chain_failure(pid as u32, result, || {
         let counter = AtomicU64::new(0);
-        let inner = |addr: u64, len: usize| platform::read_bytes(pid, addr, len).ok();
+        let process_reader = platform::ProcessReader::open(pid).ok();
+        let inner = |addr: u64, len: usize| process_reader.as_ref()?.read_bytes(addr, len).ok();
         let deadline = Instant::now() + WALK_WALL_CLOCK_BUDGET;
         let read_mem = bounded_with_deadline(&counter, WALK_READ_BUDGET, deadline, inner);
         walker::run::walk_collection_cached(
@@ -318,7 +320,8 @@ fn walker_debug_classes_matching(
     let offsets = MonoOffsets::mtga_default();
     let maps = platform::list_maps(pid).map_err(err_atom)?;
     let counter = AtomicU64::new(0);
-    let inner = |addr: u64, len: usize| platform::read_bytes(pid, addr, len).ok();
+    let process_reader = platform::ProcessReader::open(pid).ok();
+    let inner = |addr: u64, len: usize| process_reader.as_ref()?.read_bytes(addr, len).ok();
     let deadline = Instant::now() + WALK_WALL_CLOCK_BUDGET;
     let read_mem = bounded_with_deadline(&counter, WALK_READ_BUDGET, deadline, inner);
 
@@ -356,7 +359,8 @@ fn walker_debug_class_fields(
     let offsets = MonoOffsets::mtga_default();
     let maps = platform::list_maps(pid).map_err(err_atom)?;
     let counter = AtomicU64::new(0);
-    let inner = |addr: u64, len: usize| platform::read_bytes(pid, addr, len).ok();
+    let process_reader = platform::ProcessReader::open(pid).ok();
+    let inner = |addr: u64, len: usize| process_reader.as_ref()?.read_bytes(addr, len).ok();
     let deadline = Instant::now() + WALK_WALL_CLOCK_BUDGET;
     let read_mem = bounded_with_deadline(&counter, WALK_READ_BUDGET, deadline, inner);
 
@@ -499,13 +503,15 @@ fn player_info_to_wire(p: walker::match_info::PlayerInfoValues) -> WirePlayerInf
 fn walk_match_info(pid: i32) -> Result<Option<WireMatchInfo>, WalkErrorWire> {
     let maps = platform::list_maps(pid).map_err(|_| WalkErrorWire::MonoDllReadFailed)?;
     let counter = AtomicU64::new(0);
-    let inner = |addr: u64, len: usize| platform::read_bytes(pid, addr, len).ok();
+    let process_reader = platform::ProcessReader::open(pid).ok();
+    let inner = |addr: u64, len: usize| process_reader.as_ref()?.read_bytes(addr, len).ok();
     let deadline = Instant::now() + WALK_WALL_CLOCK_BUDGET;
     let read_mem = bounded_with_deadline(&counter, WALK_READ_BUDGET, deadline, inner);
     let result = walker::run::walk_match_info_cached(pid as u32, &maps, read_mem);
     let snap = retry_invalidating_on_chain_failure(pid as u32, result, || {
         let counter = AtomicU64::new(0);
-        let inner = |addr: u64, len: usize| platform::read_bytes(pid, addr, len).ok();
+        let process_reader = platform::ProcessReader::open(pid).ok();
+        let inner = |addr: u64, len: usize| process_reader.as_ref()?.read_bytes(addr, len).ok();
         let deadline = Instant::now() + WALK_WALL_CLOCK_BUDGET;
         let read_mem = bounded_with_deadline(&counter, WALK_READ_BUDGET, deadline, inner);
         walker::run::walk_match_info_cached(pid as u32, &maps, read_mem)
@@ -555,13 +561,15 @@ fn mastery_info_to_wire(info: walker::mastery::MasteryInfo) -> WireMasteryInfo {
 fn walk_mastery(pid: i32) -> Result<Option<WireMasteryInfo>, WalkErrorWire> {
     let maps = platform::list_maps(pid).map_err(|_| WalkErrorWire::MonoDllReadFailed)?;
     let counter = AtomicU64::new(0);
-    let inner = |addr: u64, len: usize| platform::read_bytes(pid, addr, len).ok();
+    let process_reader = platform::ProcessReader::open(pid).ok();
+    let inner = |addr: u64, len: usize| process_reader.as_ref()?.read_bytes(addr, len).ok();
     let deadline = Instant::now() + WALK_WALL_CLOCK_BUDGET;
     let read_mem = bounded_with_deadline(&counter, WALK_READ_BUDGET, deadline, inner);
     let result = walker::run::walk_mastery_cached(pid as u32, &maps, read_mem);
     let snap = retry_invalidating_on_chain_failure(pid as u32, result, || {
         let counter = AtomicU64::new(0);
-        let inner = |addr: u64, len: usize| platform::read_bytes(pid, addr, len).ok();
+        let process_reader = platform::ProcessReader::open(pid).ok();
+        let inner = |addr: u64, len: usize| process_reader.as_ref()?.read_bytes(addr, len).ok();
         let deadline = Instant::now() + WALK_WALL_CLOCK_BUDGET;
         let read_mem = bounded_with_deadline(&counter, WALK_READ_BUDGET, deadline, inner);
         walker::run::walk_mastery_cached(pid as u32, &maps, read_mem)
@@ -633,13 +641,15 @@ fn event_list_to_wire(list: walker::event_manager::EventList) -> WireEventList {
 fn walk_events(pid: i32) -> Result<Option<WireEventList>, WalkErrorWire> {
     let maps = platform::list_maps(pid).map_err(|_| WalkErrorWire::MonoDllReadFailed)?;
     let counter = AtomicU64::new(0);
-    let inner = |addr: u64, len: usize| platform::read_bytes(pid, addr, len).ok();
+    let process_reader = platform::ProcessReader::open(pid).ok();
+    let inner = |addr: u64, len: usize| process_reader.as_ref()?.read_bytes(addr, len).ok();
     let deadline = Instant::now() + WALK_WALL_CLOCK_BUDGET;
     let read_mem = bounded_with_deadline(&counter, WALK_READ_BUDGET, deadline, inner);
     let result = walker::run::walk_events_cached(pid as u32, &maps, read_mem);
     let snap = retry_invalidating_on_chain_failure(pid as u32, result, || {
         let counter = AtomicU64::new(0);
-        let inner = |addr: u64, len: usize| platform::read_bytes(pid, addr, len).ok();
+        let process_reader = platform::ProcessReader::open(pid).ok();
+        let inner = |addr: u64, len: usize| process_reader.as_ref()?.read_bytes(addr, len).ok();
         let deadline = Instant::now() + WALK_WALL_CLOCK_BUDGET;
         let read_mem = bounded_with_deadline(&counter, WALK_READ_BUDGET, deadline, inner);
         walker::run::walk_events_cached(pid as u32, &maps, read_mem)
@@ -686,13 +696,15 @@ fn account_identity_to_wire(v: walker::account::AccountIdentity) -> WireAccountI
 fn walk_account(pid: i32) -> Result<Option<WireAccountIdentity>, WalkErrorWire> {
     let maps = platform::list_maps(pid).map_err(|_| WalkErrorWire::MonoDllReadFailed)?;
     let counter = AtomicU64::new(0);
-    let inner = |addr: u64, len: usize| platform::read_bytes(pid, addr, len).ok();
+    let process_reader = platform::ProcessReader::open(pid).ok();
+    let inner = |addr: u64, len: usize| process_reader.as_ref()?.read_bytes(addr, len).ok();
     let deadline = Instant::now() + WALK_WALL_CLOCK_BUDGET;
     let read_mem = bounded_with_deadline(&counter, WALK_READ_BUDGET, deadline, inner);
     let result = walker::run::walk_account_cached(pid as u32, &maps, read_mem);
     let snap = retry_invalidating_on_chain_failure(pid as u32, result, || {
         let counter = AtomicU64::new(0);
-        let inner = |addr: u64, len: usize| platform::read_bytes(pid, addr, len).ok();
+        let process_reader = platform::ProcessReader::open(pid).ok();
+        let inner = |addr: u64, len: usize| process_reader.as_ref()?.read_bytes(addr, len).ok();
         let deadline = Instant::now() + WALK_WALL_CLOCK_BUDGET;
         let read_mem = bounded_with_deadline(&counter, WALK_READ_BUDGET, deadline, inner);
         walker::run::walk_account_cached(pid as u32, &maps, read_mem)
@@ -740,13 +752,15 @@ fn environment_info_to_wire(v: walker::environment::EnvironmentInfo) -> WireEnvi
 fn walk_environment(pid: i32) -> Result<Option<WireEnvironmentInfo>, WalkErrorWire> {
     let maps = platform::list_maps(pid).map_err(|_| WalkErrorWire::MonoDllReadFailed)?;
     let counter = AtomicU64::new(0);
-    let inner = |addr: u64, len: usize| platform::read_bytes(pid, addr, len).ok();
+    let process_reader = platform::ProcessReader::open(pid).ok();
+    let inner = |addr: u64, len: usize| process_reader.as_ref()?.read_bytes(addr, len).ok();
     let deadline = Instant::now() + WALK_WALL_CLOCK_BUDGET;
     let read_mem = bounded_with_deadline(&counter, WALK_READ_BUDGET, deadline, inner);
     let result = walker::run::walk_environment_cached(pid as u32, &maps, read_mem);
     let snap = retry_invalidating_on_chain_failure(pid as u32, result, || {
         let counter = AtomicU64::new(0);
-        let inner = |addr: u64, len: usize| platform::read_bytes(pid, addr, len).ok();
+        let process_reader = platform::ProcessReader::open(pid).ok();
+        let inner = |addr: u64, len: usize| process_reader.as_ref()?.read_bytes(addr, len).ok();
         let deadline = Instant::now() + WALK_WALL_CLOCK_BUDGET;
         let read_mem = bounded_with_deadline(&counter, WALK_READ_BUDGET, deadline, inner);
         walker::run::walk_environment_cached(pid as u32, &maps, read_mem)
@@ -822,13 +836,15 @@ fn cosmetics_summary_to_wire(s: walker::cosmetics::CosmeticsSummary) -> WireCosm
 fn walk_cosmetics(pid: i32) -> Result<Option<WireCosmeticsSummary>, WalkErrorWire> {
     let maps = platform::list_maps(pid).map_err(|_| WalkErrorWire::MonoDllReadFailed)?;
     let counter = AtomicU64::new(0);
-    let inner = |addr: u64, len: usize| platform::read_bytes(pid, addr, len).ok();
+    let process_reader = platform::ProcessReader::open(pid).ok();
+    let inner = |addr: u64, len: usize| process_reader.as_ref()?.read_bytes(addr, len).ok();
     let deadline = Instant::now() + WALK_WALL_CLOCK_BUDGET;
     let read_mem = bounded_with_deadline(&counter, WALK_READ_BUDGET, deadline, inner);
     let result = walker::run::walk_cosmetics_cached(pid as u32, &maps, read_mem);
     let snap = retry_invalidating_on_chain_failure(pid as u32, result, || {
         let counter = AtomicU64::new(0);
-        let inner = |addr: u64, len: usize| platform::read_bytes(pid, addr, len).ok();
+        let process_reader = platform::ProcessReader::open(pid).ok();
+        let inner = |addr: u64, len: usize| process_reader.as_ref()?.read_bytes(addr, len).ok();
         let deadline = Instant::now() + WALK_WALL_CLOCK_BUDGET;
         let read_mem = bounded_with_deadline(&counter, WALK_READ_BUDGET, deadline, inner);
         walker::run::walk_cosmetics_cached(pid as u32, &maps, read_mem)
@@ -863,7 +879,8 @@ fn walker_debug_walk_match_info_with_stats(
     let counter = AtomicU64::new(0);
     let result = match platform::list_maps(pid) {
         Ok(maps) => {
-            let inner = |addr: u64, len: usize| platform::read_bytes(pid, addr, len).ok();
+            let process_reader = platform::ProcessReader::open(pid).ok();
+            let inner = |addr: u64, len: usize| process_reader.as_ref()?.read_bytes(addr, len).ok();
             let deadline = Instant::now() + WALK_WALL_CLOCK_BUDGET;
             let read_mem = bounded_with_deadline(&counter, WALK_READ_BUDGET, deadline, inner);
             walker::run::walk_match_info_cached(pid as u32, &maps, read_mem)
@@ -887,7 +904,8 @@ fn walker_debug_list_assemblies(pid: i32) -> Result<Vec<(String, u64)>, Atom> {
     let offsets = MonoOffsets::mtga_default();
     let maps = platform::list_maps(pid).map_err(err_atom)?;
     let counter = AtomicU64::new(0);
-    let inner = |addr: u64, len: usize| platform::read_bytes(pid, addr, len).ok();
+    let process_reader = platform::ProcessReader::open(pid).ok();
+    let inner = |addr: u64, len: usize| process_reader.as_ref()?.read_bytes(addr, len).ok();
     let deadline = Instant::now() + WALK_WALL_CLOCK_BUDGET;
     let read_mem = bounded_with_deadline(&counter, WALK_READ_BUDGET, deadline, inner);
 

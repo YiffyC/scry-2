@@ -83,50 +83,68 @@ fn executable_path(pid: u32) -> Option<String> {
     }
 }
 
+/// A read handle owned by one walker invocation, never cached across calls
+/// or process ids. Holding it avoids repeating OpenProcess for every pointer.
+pub struct ProcessReader {
+    handle: Handle,
+}
+
+impl ProcessReader {
+    pub fn open(pid: i32) -> Result<Self, PlatformError> {
+        if pid <= 0 {
+            return Err(PlatformError::NoProcess);
+        }
+        // SAFETY: request read-only process access, without inheriting the handle.
+        let handle = Handle::new(unsafe { OpenProcess(PROCESS_VM_READ, 0, pid as u32) })?;
+        Ok(Self { handle })
+    }
+
+    pub fn read_bytes(&self, addr: u64, size: usize) -> Result<Vec<u8>, PlatformError> {
+        if size == 0 {
+            return Ok(Vec::new());
+        }
+        let address = usize::try_from(addr).map_err(|_| PlatformError::Unmapped)?;
+        address.checked_add(size).ok_or(PlatformError::Unmapped)?;
+        let mut buffer = Vec::new();
+        buffer
+            .try_reserve_exact(size)
+            .map_err(|_| PlatformError::IoError)?;
+        buffer.resize(size, 0u8);
+        let mut bytes_read = 0usize;
+        // SAFETY: the destination owns `size` writable bytes. The source is never
+        // dereferenced by Rust; Windows validates it in the target process.
+        let ok = unsafe {
+            ReadProcessMemory(
+                self.handle.0,
+                address as *const _,
+                buffer.as_mut_ptr().cast(),
+                size,
+                &mut bytes_read,
+            )
+        };
+        if ok == 0 {
+            // SAFETY: preserve the error immediately after ReadProcessMemory.
+            let code = unsafe { GetLastError() };
+            return Err(match code {
+                ERROR_PARTIAL_COPY
+                | ERROR_NOACCESS
+                | ERROR_INVALID_ADDRESS
+                | ERROR_INVALID_PARAMETER => PlatformError::Unmapped,
+                other => platform_error(other),
+            });
+        }
+        if bytes_read != size {
+            return Err(PlatformError::Unmapped);
+        }
+        Ok(buffer)
+    }
+}
+
 pub fn read_bytes(pid: i32, addr: u64, size: usize) -> Result<Vec<u8>, PlatformError> {
-    // Match the Linux contract: an empty read requires no process access.
     if size == 0 {
         return Ok(Vec::new());
     }
-    if pid <= 0 {
-        return Err(PlatformError::NoProcess);
-    }
-    let address = usize::try_from(addr).map_err(|_| PlatformError::Unmapped)?;
-    address.checked_add(size).ok_or(PlatformError::Unmapped)?;
-    // SAFETY: request read-only memory access, without inheriting the handle.
-    let handle = Handle::new(unsafe { OpenProcess(PROCESS_VM_READ, 0, pid as u32) })?;
-    let mut buffer = Vec::new();
-    buffer
-        .try_reserve_exact(size)
-        .map_err(|_| PlatformError::IoError)?;
-    buffer.resize(size, 0u8);
-    let mut bytes_read = 0usize;
-    // SAFETY: the destination owns `size` writable bytes. The source is never
-    // dereferenced by Rust; Windows validates it in the target process.
-    let ok = unsafe {
-        ReadProcessMemory(
-            handle.0,
-            address as *const _,
-            buffer.as_mut_ptr().cast(),
-            size,
-            &mut bytes_read,
-        )
-    };
-    if ok == 0 {
-        // SAFETY: preserve the error immediately after ReadProcessMemory.
-        let code = unsafe { GetLastError() };
-        return Err(match code {
-            ERROR_PARTIAL_COPY
-            | ERROR_NOACCESS
-            | ERROR_INVALID_ADDRESS
-            | ERROR_INVALID_PARAMETER => PlatformError::Unmapped,
-            other => platform_error(other),
-        });
-    }
-    if bytes_read != size {
-        return Err(PlatformError::Unmapped);
-    }
-    Ok(buffer)
+    ProcessReader::open(pid)?.read_bytes(addr, size)
 }
 
 /// Normalize Win32 access capabilities into the existing map-entry contract.
@@ -462,5 +480,74 @@ mod tests {
     fn map_queries_reject_invalid_process_ids() {
         assert!(matches!(list_maps(0), Err(PlatformError::NoProcess)));
         assert!(matches!(list_maps(-1), Err(PlatformError::NoProcess)));
+    }
+    /// Manual end-to-end check. No Scry server or database is involved.
+    /// Prints aggregate counts only, never account identifiers or card lists.
+    #[test]
+    #[ignore = "requires MTGA running and logged in; reads the live collection without persisting it"]
+    fn live_mtga_collection_read_only() -> Result<(), String> {
+        use crate::read_budget::{bounded_with_deadline, WALK_READ_BUDGET, WALK_WALL_CLOCK_BUDGET};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::time::Instant;
+        let processes =
+            list_processes().map_err(|error| format!("process discovery: {error:?}"))?;
+        let pid = processes
+            .iter()
+            .find(|row| row.1.eq_ignore_ascii_case("MTGA.exe"))
+            .map(|row| row.0)
+            .ok_or("MTGA is not running")?;
+        let maps = list_maps(pid as i32).map_err(|error| format!("mapped regions: {error:?}"))?;
+        let counter = AtomicU64::new(0);
+        let started = Instant::now();
+        let process_reader =
+            ProcessReader::open(pid as i32).map_err(|error| format!("read handle: {error:?}"))?;
+        let reader = bounded_with_deadline(
+            &counter,
+            WALK_READ_BUDGET,
+            started + WALK_WALL_CLOCK_BUDGET,
+            |address, length| process_reader.read_bytes(address, length).ok(),
+        );
+        let result = crate::walker::run::walk_collection_cached(
+            pid,
+            &maps,
+            reader,
+            || {
+                crate::walker::build_hint::find_mtga_root(&maps)
+                    .and_then(|root| crate::walker::build_hint::read_build_guid(&root))
+            },
+            None,
+        );
+        println!(
+            "Live walk: {} reads in {} ms",
+            counter.load(Ordering::Relaxed),
+            started.elapsed().as_millis()
+        );
+        let snapshot = result.map_err(|error| format!("collection walk: {error:?}"))?;
+        assert!(!snapshot.entries.is_empty(), "collection contains no cards");
+        assert!(snapshot
+            .entries
+            .iter()
+            .all(|entry| entry.key > 0 && entry.value > 0));
+        assert!(snapshot.inventory.gold >= 0 && snapshot.inventory.gems >= 0);
+        assert!(
+            snapshot.inventory.wc_common >= 0
+                && snapshot.inventory.wc_uncommon >= 0
+                && snapshot.inventory.wc_rare >= 0
+                && snapshot.inventory.wc_mythic >= 0
+        );
+        println!(
+            "Collection verified: {} unique cards; build metadata present: {}",
+            snapshot.entries.len(),
+            snapshot.mtga_build_hint.is_some()
+        );
+        Ok(())
+    }
+    #[test]
+    fn scoped_reader_supports_multiple_exact_reads() -> Result<(), PlatformError> {
+        let data = [1u8, 2, 3, 4];
+        let reader = ProcessReader::open(std::process::id() as i32)?;
+        assert_eq!(reader.read_bytes(data.as_ptr() as u64, 2)?, [1, 2]);
+        assert_eq!(reader.read_bytes(data.as_ptr() as u64 + 2, 2)?, [3, 4]);
+        Ok(())
     }
 }

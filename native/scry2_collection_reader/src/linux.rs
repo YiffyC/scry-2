@@ -137,3 +137,37 @@ fn read_process_info(pid: u32) -> Option<(u32, String, String)> {
 
     Some((pid, name, cmdline))
 }
+
+/// Same per-walk reader contract as Windows. Linux process_vm_readv takes a
+/// pid directly and needs no handle; retain the existing syscall behavior.
+pub struct ProcessReader {
+    pid: i32,
+}
+
+impl ProcessReader {
+    pub fn open(pid: i32) -> Result<Self, PlatformError> {
+        Ok(Self { pid })
+    }
+
+    pub fn read_bytes(&self, addr: u64, size: usize) -> Result<Vec<u8>, PlatformError> {
+        read_bytes(self.pid, addr, size)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scoped_reader_preserves_linux_process_vm_readv_behavior() -> Result<(), PlatformError> {
+        let data = [10u8, 20, 30, 40];
+        let reader = ProcessReader::open(std::process::id() as i32)?;
+        assert_eq!(reader.read_bytes(data.as_ptr() as u64, 4)?, data);
+        assert!(reader.read_bytes(0, 0)?.is_empty());
+        assert!(matches!(
+            reader.read_bytes(0, 1),
+            Err(PlatformError::Unmapped)
+        ));
+        Ok(())
+    }
+}
