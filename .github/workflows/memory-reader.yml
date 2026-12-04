@@ -27,4 +27,5 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Test native reader and platform primitives
-        run: cargo test --locked --lib
+        # Discovery-cache tests mutate shared process-global state.
+        run: cargo test --locked --lib -- --test-threads=1
