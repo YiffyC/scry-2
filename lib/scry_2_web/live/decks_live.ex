@@ -22,7 +22,7 @@ defmodule Scry2Web.DecksLive do
   alias Scry2.Decks.MtgaClipboardFormat
   alias Scry2.Topics
   alias Scry2Web.CardImages
-  alias Scry2Web.Components.CommanderMatchupsCard
+  alias Scry2Web.Components.{ColorMatchupsCard, CommanderMatchupsCard}
   alias Scry2Web.Components.DeckExport
   alias Scry2Web.DeckRendering
   alias Scry2Web.DeckRendering.Ownership
@@ -54,6 +54,7 @@ defmodule Scry2Web.DecksLive do
        export_text: "",
        performance: nil,
        commander_matchups: nil,
+       color_matchups: nil,
        versions: [],
        version_matches: %{},
        matches: [],
@@ -503,6 +504,7 @@ defmodule Scry2Web.DecksLive do
           <.overview_tab
             performance={@performance}
             commander_matchups={@commander_matchups}
+            color_matchups={@color_matchups}
             deck={@deck}
             cards_by_arena_id={@cards_by_arena_id}
             cached_ids={@cached_card_ids}
@@ -592,6 +594,7 @@ defmodule Scry2Web.DecksLive do
   attr :prefs, DeckRendering.CompositionPrefs, required: true
   attr :assessment, :any, required: true
   attr :commander_matchups, :map, default: nil
+  attr :color_matchups, :map, default: nil
 
   defp overview_tab(assigns) do
     assigns =
@@ -612,6 +615,12 @@ defmodule Scry2Web.DecksLive do
         id="deck-commander-matchups"
         summary={@commander_matchups}
         show_coverage={DecksHelpers.brawl_deck?(@deck)}
+      />
+
+      <ColorMatchupsCard.card
+        :if={@color_matchups}
+        id="deck-color-matchups"
+        summary={@color_matchups}
       />
 
       <.empty_state :if={@composition_empty?}>
@@ -1684,6 +1693,10 @@ defmodule Scry2Web.DecksLive do
     commander_matchups =
       if tab == :overview, do: Decks.opponent_commander_matchups(deck.mtga_deck_id)
 
+    color_matchups =
+      if tab == :overview and not DecksHelpers.brawl_deck?(deck),
+        do: Decks.opponent_color_matchups(deck.mtga_deck_id)
+
     {mulligan_analytics, mulligan_heatmap, card_performance} =
       if tab == :analysis do
         {
@@ -1716,6 +1729,7 @@ defmodule Scry2Web.DecksLive do
       deck: deck,
       performance: performance,
       commander_matchups: commander_matchups,
+      color_matchups: color_matchups,
       match_count: match_count,
       version_count: version_count,
       versions: versions,

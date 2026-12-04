@@ -445,6 +445,38 @@ defmodule Scry2.Matches do
     |> commander_matchups_for()
   end
 
+  @doc "Win rates by observed opponent colors outside Brawl, respecting match filters."
+  def opponent_color_matchups(opts \\ []) do
+    opts
+    |> base_query()
+    |> where([m], not is_nil(m.won) and not is_nil(m.mtga_match_id))
+    |> where([m], is_nil(m.format) or m.format not in ["Brawl", "StandardBrawl"])
+    |> select([m], %{mtga_match_id: m.mtga_match_id, won: m.won, started_at: m.started_at})
+    |> Repo.all()
+    |> color_matchups_for_results()
+  end
+
+  @doc "Build observed-color matchups for completed results (including a decklist group)."
+  def color_matchups_for_results(results) do
+    match_ids = Enum.map(results, & &1.mtga_match_id)
+
+    colors =
+      RevealedCard
+      |> join(:inner, [r], c in Scry2.Cards.Card, on: c.arena_id == r.arena_id)
+      |> where([r], r.mtga_match_id in ^match_ids and r.is_local == false)
+      |> select([r, c], {r.mtga_match_id, c.color_identity})
+      |> Repo.all()
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+      |> Enum.reduce(%{}, fn {id, identities}, acc ->
+        case Scry2.Analytics.ColorMatchups.identity(identities) do
+          nil -> acc
+          colors -> Map.put(acc, id, colors)
+        end
+      end)
+
+    Scry2.Analytics.ColorMatchups.aggregate(results, colors)
+  end
+
   defp commander_matchups_for(results) do
     commanders =
       results

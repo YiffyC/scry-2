@@ -664,6 +664,17 @@ defmodule Scry2.Decks do
     CommanderMatchups.aggregate(results, commanders, names)
   end
 
+  @doc "Win rates by observed opponent colors across a non-Brawl decklist group."
+  def opponent_color_matchups(mtga_deck_id) when is_binary(mtga_deck_id) do
+    member_ids = group_member_ids(mtga_deck_id)
+
+    MatchResult
+    |> where([mr], mr.mtga_deck_id in ^member_ids and not is_nil(mr.won))
+    |> select([mr], %{mtga_match_id: mr.mtga_match_id, won: mr.won, started_at: mr.started_at})
+    |> Repo.all()
+    |> Scry2.Matches.color_matchups_for_results()
+  end
+
   defp apply_format_filter(query, :bo3) do
     where(query, [mr], mr.format_type == "Traditional" or mr.num_games > 1)
   end
