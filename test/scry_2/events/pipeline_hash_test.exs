@@ -29,6 +29,13 @@ defmodule Scry2.Events.PipelineHashTest do
       assert "lib/scry_2/events/ingestion_state.ex" in files
     end
 
+    test "includes the IdentifyDomainEvents sub-translators" do
+      files = PipelineHash.hashed_files()
+
+      assert "lib/scry_2/events/identify_domain_events/game_state_message.ex" in files
+      assert "lib/scry_2/events/identify_domain_events/connect_resp.ex" in files
+    end
+
     test "includes domain event struct files" do
       files = PipelineHash.hashed_files()
       assert Enum.any?(files, &String.contains?(&1, "match/match_created.ex"))
@@ -46,6 +53,10 @@ defmodule Scry2.Events.PipelineHashTest do
       refute Enum.any?(files, &String.contains?(&1, "projector_watermark.ex"))
       refute Enum.any?(files, &String.contains?(&1, "version_check.ex"))
       refute Enum.any?(files, &String.contains?(&1, "pipeline_hash.ex"))
+    end
+
+    test "asks for no recompile while the set of hashed files is unchanged" do
+      refute PipelineHash.__mix_recompile__?()
     end
 
     test "all listed files exist on disk" do

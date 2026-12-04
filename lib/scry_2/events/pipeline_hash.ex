@@ -3,7 +3,8 @@ defmodule Scry2.Events.PipelineHash do
   Compile-time AST hashing for the translation pipeline.
 
   Hashes the source AST of all modules that affect domain event
-  translation: IdentifyDomainEvents, EnrichEvents, SnapshotDiff,
+  translation: IdentifyDomainEvents and its per-message sub-translators
+  (`identify_domain_events/`), EnrichEvents, SnapshotDiff,
   SnapshotConvert, IngestionState, and every domain event struct.
 
   A change to any of these modules produces a different hash,
@@ -25,18 +26,32 @@ defmodule Scry2.Events.PipelineHash do
     "lib/scry_2/events/ingestion_state/match.ex"
   ]
 
-  # Domain event struct files — everything in category subdirectories.
+  # Directories hashed whole: the IdentifyDomainEvents sub-translators
+  # (GameStateMessage, ConnectResp, … — the translator proper, so a change
+  # there must trigger a reingest) and the domain event structs in each
+  # category subdirectory.
   @event_struct_dirs ~w(match deck draft gameplay economy event progression session)
-  @event_files Enum.flat_map(@event_struct_dirs, fn dir ->
-                 Path.wildcard("lib/scry_2/events/#{dir}/*.ex")
-               end)
+  @hashed_globs [
+    "lib/scry_2/events/identify_domain_events/*.ex"
+    | Enum.map(@event_struct_dirs, &"lib/scry_2/events/#{&1}/*.ex")
+  ]
 
-  @all_files Enum.sort(@translator_files ++ @event_files)
+  @all_files Enum.sort(@translator_files ++ Enum.flat_map(@hashed_globs, &Path.wildcard/1))
 
   # Register each file as an external resource so Mix recompiles this
   # module when any of them change.
   for file <- @all_files do
     @external_resource file
+  end
+
+  @doc false
+  # An `@external_resource` only covers files that existed at compile time:
+  # a brand-new event struct or sub-translator would leave the hash stale
+  # (and skip the reingest it calls for) until something else forced a
+  # recompile. Mix calls this before deciding, so also recompile when the
+  # set of hashed files itself has changed.
+  def __mix_recompile__? do
+    Enum.sort(@translator_files ++ Enum.flat_map(@hashed_globs, &Path.wildcard/1)) != @all_files
   end
 
   @translator_hash @all_files
