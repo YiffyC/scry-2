@@ -8,8 +8,8 @@ defmodule Scry2.MtgaMemory.Nif do
   performing the `find_process/1` predicate match in Elixir so the
   Rust surface stays data-only.
 
-  On non-Linux platforms today every primitive returns
-  `{:error, :not_implemented}`; see ADR 034 for the roadmap.
+  Windows supports process discovery; its memory primitives still return
+  `{:error, :not_implemented}`. macOS remains unimplemented; see ADR 034.
   """
 
   @behaviour Scry2.MtgaMemory

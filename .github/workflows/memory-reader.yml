@@ -1,0 +1,30 @@
+name: Memory reader tests
+
+on:
+  push:
+    branches: [main, feat/windows-collection]
+    paths:
+      - 'native/scry2_collection_reader/**'
+      - '.github/workflows/memory-reader.yml'
+  pull_request:
+    paths:
+      - 'native/scry2_collection_reader/**'
+      - '.github/workflows/memory-reader.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: native/scry2_collection_reader
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test native reader and platform primitives
+        run: cargo test --locked --lib

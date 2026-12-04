@@ -29,4 +29,17 @@ defmodule Scry2.Collection.Reader.DiscoveryTest do
     # No fixture set → TestBackend returns {:error, :no_fixture}
     assert Discovery.find_mtga(TestBackend) == {:error, :no_fixture}
   end
+
+  test "matches Windows executable names case-insensitively without matching other executables" do
+    for name <- ["mtga.exe", "MtGa.ExE", "MTGA.EXE"] do
+      TestBackend.set_fixture(
+        processes: [
+          %{pid: 100, name: "MTGA.exe.backup", cmdline: "MTGA.exe.backup"},
+          %{pid: 9999, name: name, cmdline: name}
+        ]
+      )
+
+      assert Discovery.find_mtga(TestBackend) == {:ok, 9999}
+    end
+  end
 end

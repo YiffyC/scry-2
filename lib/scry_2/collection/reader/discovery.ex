@@ -10,7 +10,7 @@ defmodule Scry2.Collection.Reader.Discovery do
   discovery is strictly "is MTGA there".
   """
 
-  @mtga_process_name "MTGA.exe"
+  @mtga_process_name "mtga.exe"
 
   @doc """
   Returns `{:ok, pid}` for the first MTGA process found, or a tagged
@@ -25,5 +25,5 @@ defmodule Scry2.Collection.Reader.Discovery do
     end
   end
 
-  defp mtga_candidate?(%{name: name}), do: name == @mtga_process_name
+  defp mtga_candidate?(%{name: name}), do: String.downcase(name) == @mtga_process_name
 end
